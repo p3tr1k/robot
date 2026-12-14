@@ -1,4 +1,4 @@
-from flask import Flask, Response, render_template, jsonify
+from flask import Flask, Response, render_template, jsonify, request
 try:
     from picamera2 import Picamera2
     HAS_PICAMERA = True
@@ -193,8 +193,13 @@ def handle_command(action):
         }
 
         if action in motor_commands:
+            data = request.get_json(silent=True) or {}
+            raw_speed = data.get('speed', request.args.get('speed'))
             with hardware_lock:
-                motor_commands[action]()
+                if action == 'stop' or raw_speed is None:
+                    motor_commands[action]()
+                else:
+                    motor_commands[action](raw_speed)
             return jsonify({"status": "success"}), 200
         elif action in arm_commands:
             with hardware_lock:

@@ -3,7 +3,7 @@
 This file contains memory, context, and specific instructions for Gemini CLI when working on this project.
 
 ## Current Hardware State (As of June 2026)
-*   **Motors:** Connected and working (`gpiozero`).
+*   **Motors:** Connected and working (`gpiozero.PWMOutputDevice` with optional speed control and a 0.5s dead-man watchdog auto-stop on Wi-Fi/client disconnect).
 *   **Arm (Shoulder):** Two MG996R servos. Connected to channels 10 (`SHOULDER_A`) and 11 (`SHOULDER_B`). Note: Left and Right were physically swapped, so 10° is now back/parked, and 170° is forward.
 *   **Arm (Elbow):** Connected to channel 12 (`ELBOW_CHANNEL`).
 *   **Wrist:** Connected to channel 13 (`WRIST_CHANNEL`).
@@ -19,9 +19,9 @@ This file contains memory, context, and specific instructions for Gemini CLI whe
 *   **Safety Constraints:** Explicit `SAFE_MIN` and `SAFE_MAX` bounds are implemented for specific joints (e.g., Elbow: 30-180, Gripper: 80-160) to prevent mechanical singularities, self-collisions, and servo stalls.
 *   **State Tracking:** `arm.py` uses `current_angles` to remember servo positions.
 *   **Gravity Workaround:** Upon `release_servos`, the code estimates if the arm fell forward (150°) or backward (10°), updating `current_angles` for both `SHOULDER_A` and `SHOULDER_B` to prevent jumping on the next command.
-*   **Park Sequence:** **CURRENTLY DISABLED.** Simultaneous parking caused physical self-collision between the wrist and arm. Future task: Calibrate a sequential, step-by-step parking procedure.
+*   **Park Sequence:** Implemented in `arm.py` (`park_arm()`): Shoulder -> ~75° upright -> Wrist 90° & Rotate 120° -> Elbow 180° folded -> Shoulder 10° back -> `release_servos()`. (Still disabled in `cleanup()` on shutdown.)
 
 ## Future Tasks / TODOs
-1.  **Safe Park Sequence:** Manually move the arm into a safe resting pose, record the specific angles for all 4 joints, and implement a sequential `park_arm()` routine (e.g., Wrist straight -> Elbow tucked -> Shoulder back) to avoid self-collision.
+1.  ~~**Safe Park Sequence:**~~ (DONE: Implemented sequential `park_arm()` in `arm.py` with upright shoulder -> wrist/rotate -> elbow fold -> shoulder back -> `release_servos()`.)
 2.  ~~**Camera Setup:** Software support implemented. Added robust fallback between Picamera2 and OpenCV VideoCapture, and created a `diagnose_camera.py` script. The physical camera needs to be enabled in `/boot/firmware/config.txt` and verified on RPi using the diagnostic script.~~ (DONE: Camera IMX708 verified working natively with Picamera2)
 3.  **Pre-programmed Poses:** Implement functions in `arm.py` (and corresponding UI buttons) for complex poses. E.g., `pose_rest()`, `pose_ready()`, `pose_grab()`.
