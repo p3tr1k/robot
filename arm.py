@@ -75,6 +75,7 @@ default_angles = {
 
 # Pamäť poslednej polohy (aby sme po release nezačínali vždy od 90)
 current_angles = default_angles.copy()
+_kit_lock = threading.RLock()
 
 def move_servo(channel, angle):
     """
@@ -82,8 +83,9 @@ def move_servo(channel, angle):
     """
     if kit:
         safe_angle = max(SAFE_MIN, min(SAFE_MAX, angle))
-        kit.servo[channel].angle = safe_angle
-        current_angles[channel] = safe_angle # Uložíme do pamäte
+        with _kit_lock:
+            kit.servo[channel].angle = safe_angle
+            current_angles[channel] = safe_angle # Uložíme do pamäte
 
 def move_shoulder(angle):
     """
@@ -182,7 +184,8 @@ grip_timer = None
 def _auto_release_gripper():
     if not kit: return
     try:
-        kit.servo[GRIP_CHANNEL].angle = None
+        with _kit_lock:
+            kit.servo[GRIP_CHANNEL].angle = None
         logger.info("Gripper automaticky uvoľnený (PWM vypnuté).")
     except Exception as e:
         logger.error(f"Chyba pri automatickom uvoľňovaní grippera: {e}")
@@ -210,8 +213,9 @@ cam_timer = None
 def _auto_release_camera():
     if not kit: return
     try:
-        kit.servo[PAN_CHANNEL].angle = None
-        kit.servo[TILT_CHANNEL].angle = None
+        with _kit_lock:
+            kit.servo[PAN_CHANNEL].angle = None
+            kit.servo[TILT_CHANNEL].angle = None
         logger.info("Servá kamery automaticky uvoľnené proti traseniu.")
     except Exception as e:
         logger.error(f"Chyba pri uvoľňovaní kamery: {e}")
@@ -252,48 +256,84 @@ def cam_center():
     move_servo(TILT_CHANNEL, default_angles[TILT_CHANNEL])
     schedule_camera_release()
 
-def park_arm():
-    """
-    Postupne a bezpečne zaparkuje rameno na chrbát a následne uvoľní servá.
-    """
-    import time
-    logger.info("Začínam parkovaciu sekvenciu...")
-    
-    # Krok 1: Vycentrovať základňu (zamedzí bočným kolíziám) s offsetom 20° doprava
-    target_rot = default_angles[ROTATE_CHANNEL] + 20
-    curr_rot = current_angles.get(ROTATE_CHANNEL, target_rot)
-    while int(curr_rot) != target_rot:
-        curr_rot += 1 if curr_rot < target_rot else -1
-        move_servo(ROTATE_CHANNEL, curr_rot)
-        time.sleep(0.01)
-        
-    # Krok 2: Najprv zdvihnúť celé rameno v ramennom kĺbe dozadu (aby pri vyrovnávaní lakťa neškrtlo zem)
-    target_s = default_angles[SHOULDER_A]
-    curr_s = current_angles.get(SHOULDER_A, target_s)
-    while int(curr_s) != target_s:
-        curr_s += 1 if curr_s < target_s else -1
-        move_shoulder(curr_s)
-        time.sleep(0.01)
-        
-    # Krok 3: Až teraz spustiť lakeť (vystrieť) a vyrovnať zápästie
-    targets_step3 = {
-        ELBOW_CHANNEL: default_angles[ELBOW_CHANNEL],
-        WRIST_CHANNEL: default_angles[WRIST_CHANNEL]
-    }
-    moving = True
-    while moving:
-        moving = False
-        for ch, target in targets_step3.items():
-            curr = current_angles.get(ch, target)
-            if int(curr) != target:
+def _move_smoothly(targets, delay=0.025, include_shoulder=False):
+    """Plynulo presunie zadané servá na cieľové uhly."""
+    while True:
+        moved = False
+        if include_shoulder:
+            target_s = targets[SHOULDER_A]
+            curr_s = int(round(current_angles.get(SHOULDER_A, target_s)))
+            if curr_s != target_s:
+                curr_s += 1 if curr_s < target_s else -1
+                move_shoulder(curr_s)
+                moved = True
+
+        for ch, target in targets.items():
+            if include_shoulder and ch == SHOULDER_A:
+                continue
+            curr = int(round(current_angles.get(ch, target)))
+            if curr != target:
                 curr += 1 if curr < target else -1
                 move_servo(ch, curr)
-                moving = True
-        if moving: time.sleep(0.01)
-        
-    # Krok 4: Uvoľnenie serv pre voľnú jazdu a šetrenie energie
+                moved = True
+
+        if not moved:
+            break
+        time.sleep(delay)
+
+
+def park_arm():
+    """
+    Postupne a bezpečne zaparkuje rameno na chrbát:
+    1. Zdvihne rameno (SHOULDER) do takmer vztýčenej polohy (~75°), aby malo priestor.
+    2. Vyrovná zápästie (WRIST -> 90°) a vycentruje základňu (ROTATE -> 120°).
+    3. Zloží lakeť (ELBOW -> 180°) na rameno (skráti páku na minimum).
+    4. Dokončí položenie zloženého ramena na chrbát (SHOULDER -> 10°) a uvoľní servá.
+    """
+    if not kit:
+        return
+
+    logger.info("Začínam bezpečnú parkovaciu sekvenciu...")
+
+    # Krok 1: Dať shoulder do takmer vztýčenej polohy (75°), aby bol priestor na zloženie
+    _move_smoothly(
+        {
+            SHOULDER_A: 75,
+        },
+        delay=0.02,
+        include_shoulder=True,
+    )
+
+    # Krok 2: Vyrovnať zápästie a vycentrovať základňu
+    _move_smoothly(
+        {
+            WRIST_CHANNEL: default_angles[WRIST_CHANNEL],
+            ROTATE_CHANNEL: default_angles[ROTATE_CHANNEL] + 20,
+        },
+        delay=0.02,
+    )
+
+    # Krok 3: Zložiť lakeť na rameno (finálna poloha elbow = 180°)
+    _move_smoothly(
+        {
+            ELBOW_CHANNEL: default_angles[ELBOW_CHANNEL],
+        },
+        delay=0.02,
+    )
+
+    # Krok 4: Položiť už zložené rameno pomaly na chrbát (finálna poloha shoulder = 10°)
+    _move_smoothly(
+        {
+            SHOULDER_A: default_angles[SHOULDER_A],
+        },
+        delay=0.025,
+        include_shoulder=True,
+    )
+
+    # Krok 5: Uvoľniť servá, aby rameno gravitáciou jemne dosadlo na chrbát
     release_servos()
     logger.info("Rameno úspešne zaparkované na chrbte.")
+
 
 def cleanup():
     # park_arm() # Nateraz ZAKÁZANÉ. Spôsobuje mechanické kolízie pri vypínaní.

@@ -208,8 +208,13 @@ def handle_command(action):
 
 @app.route('/release_servos', methods=['POST'])
 def release_servos():
-    arm.release_servos()
-    return jsonify({'status': 'success'})
+    try:
+        with hardware_lock:
+            arm.release_servos()
+        return jsonify({'status': 'success'}), 200
+    except Exception as e:
+        logger.error(f"Chyba pri uvoľnení serv: {e}")
+        return jsonify({'status': 'error', 'message': str(e)}), 500
 
 if __name__ == '__main__':
     # Na Trixie odporúčam vypnúť debug mód, ak nie je nevyhnutný
