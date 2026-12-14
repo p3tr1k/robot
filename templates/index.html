@@ -67,8 +67,29 @@
         /* Ľavá strana (D-Pads) */
         .left-panel {
             align-items: center;
-            gap: 20px;
-            margin-bottom: 100px; /* Posunutie celej ľavej časti nahor */
+            gap: 12px;
+            margin-bottom: 30px;
+        }
+
+        .speed-control {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            background: rgba(30, 30, 30, 0.55);
+            backdrop-filter: blur(15px);
+            -webkit-backdrop-filter: blur(15px);
+            padding: 6px 12px;
+            border-radius: 14px;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            font-size: 12px;
+            font-weight: 600;
+            color: rgba(255, 255, 255, 0.85);
+        }
+
+        .speed-control input[type="range"] {
+            width: 90px;
+            accent-color: #55aaff;
+            cursor: pointer;
         }
 
         /* D-Pad Štýl */
@@ -258,6 +279,13 @@
                 <button class="d-btn right action-btn" data-action="right">D</button>
                 <button class="d-btn down action-btn" data-action="backward">S</button>
             </div>
+
+            <!-- Rýchlosť jazdy -->
+            <div class="speed-control">
+                <span>⚡ <span id="speedValue">100</span>%</span>
+                <input id="speedSlider" type="range" min="30" max="100" step="5" value="100"
+                       oninput="document.getElementById('speedValue').textContent = this.value">
+            </div>
         </div>
 
         <!-- Pravý palec: Rameno -->
@@ -298,8 +326,17 @@
         let activeAction = null;
         let isFetching = false;
 
+        const MOTOR_ACTIONS = new Set(['forward', 'backward', 'left', 'right']);
+
         function sendCommand(action) {
-            return fetch(`/command/${action}`, { method: 'POST' })
+            const options = { method: 'POST' };
+            if (MOTOR_ACTIONS.has(action)) {
+                const slider = document.getElementById('speedSlider');
+                const speed = slider ? Number(slider.value) : 100;
+                options.headers = { 'Content-Type': 'application/json' };
+                options.body = JSON.stringify({ speed });
+            }
+            return fetch(`/command/${action}`, options)
                 .catch(error => console.error('API Error:', error));
         }
 
