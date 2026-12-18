@@ -47,7 +47,7 @@ def initialize_motors():
             return
         try:
             l_in1 = PWMOutputDevice(23, frequency=PWM_FREQUENCY)
-            l_in2 = PWMOutputDevice(24, frequency=PWM_FREQUENCY)
+            l_in2 = PWMOutputDevice(16, frequency=PWM_FREQUENCY)
             r_in3 = PWMOutputDevice(27, frequency=PWM_FREQUENCY)
             r_in4 = PWMOutputDevice(22, frequency=PWM_FREQUENCY)
             logger.info("Motory inicializované (PWM 500 Hz + 0.5s watchdog).")

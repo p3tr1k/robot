@@ -25,6 +25,7 @@ import atexit
 import arm
 import motors
 import ultrasonic
+import display
 
 # Nastavenie logovania
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -76,6 +77,7 @@ if picam2 is None and not use_opencv_cam:
 motors.initialize_motors()
 arm.initialize_arm()
 ultrasonic.initialize_sensor()
+display.initialize_display()
 
 def generate_placeholder_frame(message="Kamera offline"):
     if not HAS_CV2 or not HAS_NUMPY:
@@ -132,6 +134,22 @@ def capture_frames():
 # Spustenie snímania v samostatnom vlákne
 threading.Thread(target=capture_frames, daemon=True).start()
 
+def _display_loop():
+    last_dist = None
+    while True:
+        try:
+            if not display.is_light_on():
+                dist = ultrasonic.get_distance_cm()
+                if last_dist is None or dist is None or abs(dist - last_dist) >= 1.5:
+                    display.show_face(distance_cm=dist)
+                    last_dist = dist
+        except Exception as e:
+            logger.error(f"Chyba pri aktualizácii displeja: {e}")
+        time.sleep(0.8)
+
+threading.Thread(target=_display_loop, daemon=True).start()
+
+
 def generate_frames():
     while True:
         with frame_lock:
@@ -154,6 +172,7 @@ def cleanup():
     motors.cleanup()
     arm.cleanup()
     ultrasonic.cleanup()
+    display.cleanup()
     if picam2:
         try:
             picam2.stop()
@@ -219,6 +238,13 @@ def handle_command(action):
 def get_distance():
     dist = ultrasonic.get_distance_cm()
     return jsonify({'distance_cm': dist}), 200
+
+
+@app.route('/toggle_light', methods=['POST'])
+def toggle_light_endpoint():
+    dist = ultrasonic.get_distance_cm()
+    state = display.toggle_light(distance_cm=dist)
+    return jsonify({'status': 'success', 'light_on': state}), 200
 
 @app.route('/release_servos', methods=['POST'])
 def release_servos():
