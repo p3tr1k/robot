@@ -24,6 +24,7 @@ import atexit
 
 import arm
 import motors
+import ultrasonic
 
 # Nastavenie logovania
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -74,6 +75,7 @@ if picam2 is None and not use_opencv_cam:
 # Inicializácia hardvéru
 motors.initialize_motors()
 arm.initialize_arm()
+ultrasonic.initialize_sensor()
 
 def generate_placeholder_frame(message="Kamera offline"):
     if not HAS_CV2 or not HAS_NUMPY:
@@ -151,6 +153,7 @@ def cleanup():
     logger.info("Spúšťam bezpečné ukončenie hardvéru...")
     motors.cleanup()
     arm.cleanup()
+    ultrasonic.cleanup()
     if picam2:
         try:
             picam2.stop()
@@ -210,6 +213,12 @@ def handle_command(action):
     except Exception as e:
         logger.error(f"Chyba pri príkaze {action}: {e}")
         return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@app.route('/distance', methods=['GET'])
+def get_distance():
+    dist = ultrasonic.get_distance_cm()
+    return jsonify({'distance_cm': dist}), 200
 
 @app.route('/release_servos', methods=['POST'])
 def release_servos():

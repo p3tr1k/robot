@@ -266,6 +266,7 @@
         <span>⚡ <span id="speedValue">100</span>%</span>
         <input id="speedSlider" type="range" min="30" max="100" step="5" value="100"
                oninput="document.getElementById('speedValue').textContent = this.value">
+        <span style="margin-left: 6px; color: #7ee787;">📏 <span id="distanceValue">--</span> cm</span>
     </div>
 
     <!-- Overlay s ovládacími prvkami -->
@@ -432,6 +433,20 @@
                     setTimeout(() => btn.innerText = originalText, 1500);
                 });
         }
+
+        // Priebežné čítanie vzdialenosti z ultrazvuku
+        async function updateDistance() {
+            try {
+                const res = await fetch('/distance');
+                const data = await res.json();
+                const el = document.getElementById('distanceValue');
+                if (el) {
+                    el.textContent = data.distance_cm !== null ? data.distance_cm.toFixed(1) : '--';
+                }
+            } catch (e) {}
+        }
+        setInterval(updateDistance, 500);
+        updateDistance();
     </script>
 </body>
 </html>
