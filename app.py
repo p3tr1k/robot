@@ -29,6 +29,7 @@ import motors
 import ultrasonic
 import display
 import speech
+import face_greet
 
 # Nastavenie logovania
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -82,6 +83,7 @@ arm.initialize_arm()
 ultrasonic.initialize_sensor()
 display.initialize_display()
 speech.start_bt_autoconnect()
+face_greet.initialize()
 
 def generate_placeholder_frame(message="Kamera offline"):
     if not HAS_CV2 or not HAS_NUMPY:
@@ -170,6 +172,20 @@ def _display_loop():
         time.sleep(0.35)
 
 threading.Thread(target=_display_loop, daemon=True).start()
+
+def _face_loop():
+    while True:
+        try:
+            with frame_lock:
+                frame_bytes = latest_frame
+            if frame_bytes:
+                face_greet.process_jpeg(frame_bytes)
+        except Exception as e:
+            logger.error(f"Chyba pri rozoznávaní tvárí: {e}")
+        time.sleep(1.2)
+
+threading.Thread(target=_face_loop, daemon=True).start()
+
 
 
 def generate_frames():
@@ -293,6 +309,21 @@ def speak_endpoint():
         return jsonify({'status': 'error', 'message': 'Chýba text'}), 400
     speech.speak_async(text, volume=volume)
     return jsonify({'status': 'success'}), 200
+
+
+@app.route('/faces/status', methods=['GET'])
+def faces_status():
+    return jsonify({'counts': face_greet.get_counts()}), 200
+
+
+@app.route('/faces/capture', methods=['POST'])
+def faces_capture():
+    data = request.get_json(silent=True) or {}
+    name = data.get('name', '')
+    with frame_lock:
+        frame_bytes = latest_frame
+    ok, message, counts = face_greet.save_face_photo(name, frame_bytes)
+    return jsonify({'status': 'success' if ok else 'error', 'message': message, 'counts': counts}), (200 if ok else 400)
 
 @app.route('/release_servos', methods=['POST'])
 def release_servos():
