@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 ENV_FILE = Path("/home/robot/robot/.env")
 CAPTURE_DEVICE = "plughw:1,0"
-GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_MODEL = "gemini-3-flash-preview"
 
 _qa_lock = threading.Lock()
 
