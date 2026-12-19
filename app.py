@@ -28,6 +28,7 @@ import arm
 import motors
 import ultrasonic
 import display
+import speech
 
 # Nastavenie logovania
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -80,6 +81,7 @@ motors.initialize_motors()
 arm.initialize_arm()
 ultrasonic.initialize_sensor()
 display.initialize_display()
+speech.start_bt_autoconnect()
 
 def generate_placeholder_frame(message="Kamera offline"):
     if not HAS_CV2 or not HAS_NUMPY:
@@ -280,6 +282,17 @@ def shutdown_robot():
     logger.info("Požiadavka na vypnutie robota z webového rozhrania.")
     threading.Timer(0.4, _perform_shutdown).start()
     return jsonify({'status': 'success', 'message': 'Vypínam robota...'}), 200
+
+
+@app.route('/speak', methods=['POST'])
+def speak_endpoint():
+    data = request.get_json(silent=True) or {}
+    text = data.get('text', '')
+    volume = data.get('volume', speech.DEFAULT_VOLUME)
+    if not text:
+        return jsonify({'status': 'error', 'message': 'Chýba text'}), 400
+    speech.speak_async(text, volume=volume)
+    return jsonify({'status': 'success'}), 200
 
 @app.route('/release_servos', methods=['POST'])
 def release_servos():
