@@ -110,35 +110,64 @@ def initialize_display():
             _initialized = False
 
 
-def show_face(distance_cm=None):
-    """Vykreslí tvár robota a spodný stavový riadok (IP + vzdialenosť)."""
+def _draw_oval_eye(draw, cx, cy, look_x, look_y, eye_color, blink=False):
+    """Nakreslí jedno oválne oko s odleskom alebo žmurknutím."""
+    rx, ry = 54, 68
+    if blink:
+        # Roztomilé zatvorené žmurknutie (oblúčik)
+        draw.arc([cx - rx, cy - 16, cx + rx, cy + 36], start=10, end=170, fill=eye_color, width=12)
+        return
+
+    # Vonkajší svietiaci ovál oka (mierne posunutý podľa pohľadu)
+    ox = cx + int(look_x * 0.45)
+    oy = cy + int(look_y * 0.45)
+    draw.ellipse([ox - rx, oy - ry, ox + rx, oy + ry], fill=eye_color)
+
+    # Tmavá zrenička, ktorá sa pozerá do strán
+    px = ox + look_x
+    py = oy + look_y
+    draw.ellipse([px - 22, py - 28, px + 22, py + 28], fill=(10, 18, 32))
+
+    # Biely lesklý odlesk v oku (pôsobí milo a živo pre deti)
+    draw.ellipse([px - 12, py - 22, px + 4, py - 6], fill=(255, 255, 255))
+    draw.ellipse([px + 6, py + 6, px + 14, py + 14], fill=(200, 245, 255))
+
+
+def show_face(distance_cm=None, look_x=0, look_y=0, blink=False):
+    """Vykreslí milú animovanú tvár s oválnymi očami, žmurkaním a spodným riadkom."""
     if not _initialized or _light_on:
         return
 
     alert = distance_cm is not None and distance_cm < 20.0
-    bg = (25, 10, 12) if alert else (10, 15, 25)
-    eye_color = (255, 80, 80) if alert else (0, 220, 255)
+    bg = (28, 12, 16) if alert else (10, 15, 28)
+    eye_color = (255, 95, 95) if alert else (0, 215, 255)
+    cheek_color = (255, 110, 140) if not alert else (255, 80, 80)
 
     img = Image.new("RGB", (WIDTH, HEIGHT), bg)
     draw = ImageDraw.Draw(img)
 
-    # Oči
-    draw.rounded_rectangle([85, 50, 195, 160], radius=28, fill=eye_color)
-    draw.rounded_rectangle([285, 50, 395, 160], radius=28, fill=eye_color)
+    # Oválne oči (ľavé a pravé)
+    _draw_oval_eye(draw, 145, 112, look_x, look_y, eye_color, blink=blink)
+    _draw_oval_eye(draw, 335, 112, look_x, look_y, eye_color, blink=blink)
 
-    # Ústa (úsmev alebo prekvapené 'o' pri prekážke)
+    # Ružové líčka pre priateľskejší výraz
+    if not blink:
+        draw.ellipse([66, 168, 102, 186], fill=cheek_color)
+        draw.ellipse([378, 168, 414, 186], fill=cheek_color)
+
+    # Ústa: prekvapené 'o' pri prekážke, inak milý úsmev
     if alert:
-        draw.ellipse([210, 185, 270, 240], outline=eye_color, width=10)
+        draw.ellipse([215, 195, 265, 245], outline=eye_color, width=10)
     else:
-        draw.arc([150, 155, 330, 255], start=15, end=165, fill=eye_color, width=14)
+        draw.arc([175, 175, 305, 248], start=15, end=165, fill=eye_color, width=12)
 
-    # Spodný informačný pásik (IP adresa a vzdialenosť)
+    # Nenápadný spodný pásik (IP + vzdialenosť)
     ip = _get_ip()
     dist_str = f"{distance_cm:.1f} cm" if distance_cm is not None else "-- cm"
     status = f"IP: {ip}   |   {dist_str}"
     font = ImageFont.load_default()
-    draw.rectangle([0, HEIGHT - 36, WIDTH, HEIGHT], fill=(20, 26, 38))
-    draw.text((16, HEIGHT - 25), status, fill=(210, 225, 245), font=font)
+    draw.rectangle([0, HEIGHT - 32, WIDTH, HEIGHT], fill=(18, 24, 38))
+    draw.text((16, HEIGHT - 22), status, fill=(190, 210, 235), font=font)
 
     _push_image(img)
 

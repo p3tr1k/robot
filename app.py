@@ -20,6 +20,7 @@ except ImportError:
 import threading
 import logging
 import time
+import random
 import atexit
 
 import arm
@@ -136,16 +137,34 @@ threading.Thread(target=capture_frames, daemon=True).start()
 
 def _display_loop():
     last_dist = None
+    look_x, look_y = 0, 0
+    next_look = time.monotonic() + 2.5
+    next_blink = time.monotonic() + 4.0
+
     while True:
         try:
             if not display.is_light_on():
+                now = time.monotonic()
                 dist = ultrasonic.get_distance_cm()
-                if last_dist is None or dist is None or abs(dist - last_dist) >= 1.5:
-                    display.show_face(distance_cm=dist)
+                dist_changed = last_dist is None or (dist is not None and abs(dist - last_dist) >= 1.5)
+
+                if now >= next_blink:
+                    display.show_face(distance_cm=dist, look_x=look_x, look_y=look_y, blink=True)
+                    time.sleep(0.15)
+                    display.show_face(distance_cm=dist, look_x=look_x, look_y=look_y, blink=False)
+                    last_dist = dist
+                    next_blink = time.monotonic() + random.uniform(3.0, 6.0)
+                elif now >= next_look:
+                    look_x, look_y = random.choice([(-18, 0), (18, 0), (0, 0), (-14, -6), (14, -6), (0, 0)])
+                    display.show_face(distance_cm=dist, look_x=look_x, look_y=look_y, blink=False)
+                    last_dist = dist
+                    next_look = now + random.uniform(2.0, 4.0)
+                elif dist_changed:
+                    display.show_face(distance_cm=dist, look_x=look_x, look_y=look_y, blink=False)
                     last_dist = dist
         except Exception as e:
             logger.error(f"Chyba pri aktualizácii displeja: {e}")
-        time.sleep(0.8)
+        time.sleep(0.35)
 
 threading.Thread(target=_display_loop, daemon=True).start()
 
