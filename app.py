@@ -179,7 +179,7 @@ def _face_loop():
         try:
             with frame_lock:
                 frame_bytes = latest_frame
-            if frame_bytes:
+            if frame_bytes and not voice_qa.is_busy():
                 face_greet.process_jpeg(frame_bytes)
         except Exception as e:
             logger.error(f"Chyba pri rozoznávaní tvárí: {e}")

@@ -229,3 +229,9 @@ def identify_name(jpeg_bytes):
         if best_name and best_score >= COSINE_THRESHOLD:
             return best_name, best_score
     return None, 0.0
+
+
+def mark_greeted(name):
+    """Označí osobu ako práve pozdravenú, aby ju face_loop hneď znova nezdravil."""
+    with _lock:
+        _last_greeted[name] = time.monotonic()

@@ -28,6 +28,12 @@ CAPTURE_DEVICE = "plughw:1,0"
 GEMINI_MODEL = "gemini-3-flash-preview"
 
 _qa_lock = threading.Lock()
+_busy_until = 0.0
+
+
+def is_busy():
+    import time as _t
+    return _qa_lock.locked() or _t.monotonic() < _busy_until
 
 
 def _load_api_key():
@@ -151,7 +157,8 @@ def ask_gemini(wav_bytes, jpeg_bytes=None, person_name=None):
         "contents": [{"parts": parts}],
         "generationConfig": {
             "temperature": 0.6,
-            "maxOutputTokens": 200,
+            "maxOutputTokens": 1024,
+            "thinkingConfig": {"thinkingBudget": 0},
         },
     }
 
@@ -192,15 +199,25 @@ def listen_and_answer(duration=5, jpeg_bytes=None):
         if not _load_api_key():
             return False, None, None, "Najprv nastav GEMINI_API_KEY v /home/robot/robot/.env."
 
+        import time as _t
+        global _busy_until
+        _busy_until = _t.monotonic() + duration + 20.0
+
         person_name, score = face_greet.identify_name(jpeg_bytes)
+        if person_name:
+            # Nech sa hneď nato nezopakuje automatický pozdrav
+            face_greet.mark_greeted(person_name)
         logger.info(f"Počúvam otázku ({duration}s)... Rozpoznaná tvár: {person_name} ({score:.2f})")
 
         wav_bytes = record_audio_16k_wav(duration=duration)
         answer, err = ask_gemini(wav_bytes, jpeg_bytes=jpeg_bytes, person_name=person_name)
         if err:
+            _busy_until = _t.monotonic() + 2.0
             return False, person_name, None, err
 
         logger.info(f"Gemini odpoveď ({person_name}): {answer}")
+        # Pauzneme automatické pozdravy, kým robot odpoveď dohovorí
+        _busy_until = _t.monotonic() + max(8.0, len(answer) * 0.09)
         speech.speak_async(answer)
         return True, person_name, answer, "OK"
     except Exception as e:
