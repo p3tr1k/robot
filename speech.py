@@ -1,5 +1,8 @@
 # /// script
-# dependencies = []
+# dependencies = [
+#   "piper-tts",
+#   "numpy",
+# ]
 # ///
 
 import logging
@@ -11,14 +14,42 @@ import threading
 import time
 import wave
 
+try:
+    import numpy as np
+    HAS_NUMPY = True
+except ImportError:
+    HAS_NUMPY = False
+
+try:
+    from piper_tts import PiperVoice
+    HAS_PIPER = True
+except ImportError:
+    try:
+        from piper import PiperVoice
+        HAS_PIPER = True
+    except ImportError:
+        HAS_PIPER = False
+
 logger = logging.getLogger(__name__)
 
 BT_SPEAKER_MAC = "28:37:13:57:E4:2E"  # HUAWEI CM510
-DEFAULT_VOLUME = 0.45
+DEFAULT_VOLUME = 0.50
+
+PIPER_MODEL = "/home/robot/robot/piper/sk_SK-lili-medium.onnx"
+TARGET_RATE = 48000
 
 _speak_lock = threading.Lock()
 _bt_lock = threading.Lock()
 _bt_connected = False
+_voice = None
+
+
+def _get_voice():
+    global _voice
+    if _voice is None and HAS_PIPER and os.path.exists(PIPER_MODEL):
+        logger.info("Načítavam slovenský hlas Piper (sk_SK-lili-medium)...")
+        _voice = PiperVoice.load(PIPER_MODEL)
+    return _voice
 
 
 def is_bt_connected():
@@ -69,20 +100,63 @@ def start_bt_autoconnect(interval=10.0):
     t.start()
 
 
-def _scale_wav(in_path, out_path, volume):
+def _prepare_bt_wav(in_path, out_path, volume):
+    """Konvertuje WAV na čisté 48 kHz 16-bit Stereo s bezpečnou hlasitosťou."""
     vol = max(0.05, min(1.0, float(volume)))
     with wave.open(in_path, "rb") as wf:
-        params = wf.getparams()
-        data = wf.readframes(params.nframes)
-    samples = struct.unpack("<" + "h" * (len(data) // 2), data)
-    scaled = [max(-32767, min(32767, int(s * vol))) for s in samples]
+        in_rate = wf.getframerate()
+        in_ch = wf.getnchannels()
+        data = wf.readframes(wf.getnframes())
+
+    if HAS_NUMPY:
+        samples = np.frombuffer(data, dtype=np.int16).astype(np.float32)
+        if in_ch > 1:
+            samples = samples.reshape(-1, in_ch).mean(axis=1)
+        if in_rate != TARGET_RATE and len(samples) > 1:
+            n_out = int(round(len(samples) * TARGET_RATE / in_rate))
+            x_old = np.linspace(0.0, 1.0, len(samples), endpoint=False)
+            x_new = np.linspace(0.0, 1.0, n_out, endpoint=False)
+            samples = np.interp(x_new, x_old, samples)
+        # Krátke stíšenie na začiatku/konci proti lupnutiu reproduktora
+        fade = min(len(samples) // 10, int(TARGET_RATE * 0.02))
+        if fade > 0:
+            samples[:fade] *= np.linspace(0.0, 1.0, fade)
+            samples[-fade:] *= np.linspace(1.0, 0.0, fade)
+        samples = np.clip(samples * vol, -32767.0, 32767.0).astype(np.int16)
+        stereo = np.column_stack((samples, samples)).ravel().tobytes()
+    else:
+        raw = struct.unpack("<" + "h" * (len(data) // 2), data)
+        if in_ch > 1:
+            raw = raw[::in_ch]
+        buf = bytearray()
+        for s in raw:
+            v = max(-32767, min(32767, int(s * vol)))
+            buf += struct.pack("<hh", v, v)
+        stereo = bytes(buf)
+
     with wave.open(out_path, "wb") as out:
-        out.setparams(params)
-        out.writeframes(struct.pack("<" + "h" * len(scaled), *scaled))
+        out.setnchannels(2)
+        out.setsampwidth(2)
+        out.setframerate(TARGET_RATE if HAS_NUMPY else in_rate)
+        out.writeframes(stereo)
+
+
+def _synthesize(text, out_wav):
+    voice = _get_voice()
+    if voice is not None:
+        with wave.open(out_wav, "wb") as wf:
+            voice.synthesize_wav(text, wf)
+        return
+    subprocess.run(
+        ["espeak-ng", "-v", "sk", "-s", "145", "-w", out_wav, text],
+        check=True,
+        capture_output=True,
+        timeout=15,
+    )
 
 
 def speak(text, volume=DEFAULT_VOLUME):
-    """Prečíta slovenský text cez pripojený Bluetooth reproduktor."""
+    """Prečíta slovenský text prirodzeným hlasom Piper cez Bluetooth reproduktor."""
     text = (text or "").strip()
     if not text:
         return False
@@ -93,22 +167,17 @@ def speak(text, volume=DEFAULT_VOLUME):
             return False
 
         raw_path = None
-        scaled_path = None
+        bt_path = None
         try:
             with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f1:
                 raw_path = f1.name
             with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f2:
-                scaled_path = f2.name
+                bt_path = f2.name
 
-            subprocess.run(
-                ["espeak-ng", "-v", "sk", "-s", "145", "-w", raw_path, text],
-                check=True,
-                capture_output=True,
-                timeout=15,
-            )
-            _scale_wav(raw_path, scaled_path, volume)
+            _synthesize(text, raw_path)
+            _prepare_bt_wav(raw_path, bt_path, volume)
             res = subprocess.run(
-                ["aplay", "-D", f"bluealsa:DEV={BT_SPEAKER_MAC},PROFILE=a2dp", scaled_path],
+                ["aplay", "-D", f"bluealsa:DEV={BT_SPEAKER_MAC},PROFILE=a2dp", bt_path],
                 capture_output=True,
                 text=True,
                 timeout=30,
@@ -118,7 +187,7 @@ def speak(text, volume=DEFAULT_VOLUME):
             logger.error(f"Chyba pri reči: {e}")
             return False
         finally:
-            for p in (raw_path, scaled_path):
+            for p in (raw_path, bt_path):
                 if p and os.path.exists(p):
                     try:
                         os.remove(p)
