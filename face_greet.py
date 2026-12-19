@@ -192,3 +192,40 @@ def process_jpeg(jpeg_bytes):
                     speech.speak_async(phrase)
                     return best_name
     return None
+
+
+def identify_name(jpeg_bytes):
+    """Vráti (meno, score) najväčšej rozpoznanej tváre bez automatického pozdravu, alebo (None, 0.0)."""
+    if not _initialized or not jpeg_bytes:
+        return None, 0.0
+    if not any(_known_embeddings.values()):
+        return None, 0.0
+
+    arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
+    img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if img is None:
+        return None, 0.0
+
+    with _lock:
+        h, w = img.shape[:2]
+        _detector.setInputSize((w, h))
+        _, faces = _detector.detect(img)
+        if faces is None or len(faces) == 0:
+            return None, 0.0
+
+        best_face = max(faces, key=lambda f: f[2] * f[3])
+        aligned = _recognizer.alignCrop(img, best_face)
+        feat = _recognizer.feature(aligned)
+
+        best_name = None
+        best_score = -1.0
+        for name, ref_list in _known_embeddings.items():
+            for ref in ref_list:
+                score = float(_recognizer.match(feat, ref, cv2.FaceRecognizerSF_FR_COSINE))
+                if score > best_score:
+                    best_score = score
+                    best_name = name
+
+        if best_name and best_score >= COSINE_THRESHOLD:
+            return best_name, best_score
+    return None, 0.0

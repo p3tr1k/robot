@@ -30,6 +30,7 @@ import ultrasonic
 import display
 import speech
 import face_greet
+import voice_qa
 
 # Nastavenie logovania
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -324,6 +325,21 @@ def faces_capture():
         frame_bytes = latest_frame
     ok, message, counts = face_greet.save_face_photo(name, frame_bytes)
     return jsonify({'status': 'success' if ok else 'error', 'message': message, 'counts': counts}), (200 if ok else 400)
+
+
+@app.route('/voice/ask', methods=['POST'])
+def voice_ask():
+    data = request.get_json(silent=True) or {}
+    duration = data.get('duration', 5)
+    with frame_lock:
+        frame_bytes = latest_frame
+    ok, person, answer, message = voice_qa.listen_and_answer(duration=duration, jpeg_bytes=frame_bytes)
+    return jsonify({
+        'status': 'success' if ok else 'error',
+        'person': person,
+        'answer': answer,
+        'message': message,
+    }), (200 if ok else 400)
 
 @app.route('/release_servos', methods=['POST'])
 def release_servos():

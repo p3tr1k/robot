@@ -282,6 +282,7 @@
             <input id="speakInput" type="text" placeholder="Čo má robot povedať?" style="flex: 1; padding: 7px 10px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.18); background: rgba(255,255,255,0.08); color: #fff; font-size: 13px; user-select: text; -webkit-user-select: text;">
             <button onclick="sendSpeak()" style="padding: 7px 12px; border-radius: 10px; border: 1px solid rgba(85,170,255,0.5); background: rgba(85,170,255,0.28); color: #fff; font-weight: 700; cursor: pointer;">Povedať</button>
         </div>
+        <button id="askVoiceBtn" onclick="askVoice()" style="width: 100%; margin-bottom: 10px; padding: 10px; border-radius: 10px; border: 1px solid rgba(110,235,160,0.5); background: rgba(60,200,120,0.22); color: #d6ffe7; font-size: 13px; font-weight: 700; cursor: pointer;">🎤 Opýtať sa (5 s)</button>
         <div style="display: flex; gap: 8px;">
             <button onclick="captureFace('Sofinka')" style="flex: 1; padding: 8px 6px; border-radius: 10px; border: 1px solid rgba(255,140,180,0.45); background: rgba(255,110,160,0.2); color: #ffd6e5; font-size: 12px; font-weight: 700; cursor: pointer;">📸 Sofinka (<span id="cntSofinka">0</span>)</button>
             <button onclick="captureFace('Adamko')" style="flex: 1; padding: 8px 6px; border-radius: 10px; border: 1px solid rgba(110,200,255,0.45); background: rgba(80,170,255,0.2); color: #d6eeff; font-size: 12px; font-weight: 700; cursor: pointer;">📸 Adamko (<span id="cntAdamko">0</span>)</button>
@@ -552,6 +553,30 @@
                 updateFaceCounts(data.counts);
             } catch (e) {
                 setVoiceStatus('Chyba pri ukladaní fotky.');
+            }
+        }
+
+        async function askVoice() {
+            const btn = document.getElementById('askVoiceBtn');
+            if (btn) btn.disabled = true;
+            setVoiceStatus('🎤 Počúvam 5 sekúnd... hovor teraz!');
+            try {
+                const res = await fetch('/voice/ask', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ duration: 5 })
+                });
+                const data = await res.json();
+                if (res.ok && data.answer) {
+                    const who = data.person ? ` (${data.person})` : '';
+                    setVoiceStatus(`🤖${who}: ${data.answer}`);
+                } else {
+                    setVoiceStatus(data.message || 'Nepodarilo sa odpovedať.');
+                }
+            } catch (e) {
+                setVoiceStatus('Chyba spojenia.');
+            } finally {
+                if (btn) btn.disabled = false;
             }
         }
     </script>
