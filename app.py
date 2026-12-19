@@ -20,6 +20,7 @@ except ImportError:
 import threading
 import logging
 import time
+import subprocess
 import random
 import atexit
 
@@ -264,6 +265,21 @@ def toggle_light_endpoint():
     dist = ultrasonic.get_distance_cm()
     state = display.toggle_light(distance_cm=dist)
     return jsonify({'status': 'success', 'light_on': state}), 200
+
+
+def _perform_shutdown():
+    try:
+        cleanup()
+    except Exception as e:
+        logger.error(f"Chyba pri cleanup pred vypnutím: {e}")
+    subprocess.run(["sudo", "/usr/sbin/shutdown", "-h", "now"], check=False)
+
+
+@app.route('/shutdown', methods=['POST'])
+def shutdown_robot():
+    logger.info("Požiadavka na vypnutie robota z webového rozhrania.")
+    threading.Timer(0.4, _perform_shutdown).start()
+    return jsonify({'status': 'success', 'message': 'Vypínam robota...'}), 200
 
 @app.route('/release_servos', methods=['POST'])
 def release_servos():

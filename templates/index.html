@@ -268,6 +268,7 @@
                oninput="document.getElementById('speedValue').textContent = this.value">
         <span style="margin-left: 6px; color: #7ee787;">📏 <span id="distanceValue">--</span> cm</span>
         <button id="lightBtn" onclick="toggleLight()" style="margin-left: 6px; background: rgba(255,255,255,0.12); border: 1px solid rgba(255,255,255,0.2); border-radius: 10px; padding: 3px 8px; color: #ffd866; cursor: pointer;">💡</button>
+        <button id="shutdownBtn" onclick="shutdownRobot()" style="margin-left: 4px; background: rgba(255,60,60,0.22); border: 1px solid rgba(255,80,80,0.45); border-radius: 10px; padding: 3px 8px; color: #ff7b72; cursor: pointer;" title="Vypnúť robota">⏻</button>
     </div>
 
     <!-- Overlay s ovládacími prvkami -->
@@ -455,6 +456,17 @@
                 .then(data => {
                     const btn = document.getElementById('lightBtn');
                     if (btn) btn.style.background = data.light_on ? 'rgba(255,230,100,0.45)' : 'rgba(255,255,255,0.12)';
+                })
+                .catch(e => console.error(e));
+        }
+
+        function shutdownRobot() {
+            if (!confirm('Naozaj chceš vypnúť robota?')) return;
+            fetch('/shutdown', { method: 'POST' })
+                .then(res => res.json())
+                .then(() => {
+                    const btn = document.getElementById('shutdownBtn');
+                    if (btn) btn.textContent = '⏳';
                 })
                 .catch(e => console.error(e));
         }
