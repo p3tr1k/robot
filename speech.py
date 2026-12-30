@@ -7,6 +7,8 @@ import threading
 import time
 import wave
 
+import config
+
 try:
     import numpy as np
     HAS_NUMPY = True
@@ -25,15 +27,17 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
-BT_SPEAKER_MAC = "28:37:13:57:E4:2E"  # HUAWEI CM510
-DEFAULT_VOLUME = 0.50
+BT_SPEAKER_MAC = config.BT_SPEAKER_MAC  # HUAWEI CM510
+DEFAULT_VOLUME = config.SPEECH_DEFAULT_VOLUME
 
-PIPER_MODEL = "/home/robot/robot/piper/sk_SK-lili-medium.onnx"
-TARGET_RATE = 48000
+PIPER_MODEL = str(config.PIPER_MODEL)
+TARGET_RATE = config.SPEECH_TARGET_RATE
 
 _speak_lock = threading.Lock()
 _bt_lock = threading.Lock()
 _bt_connected = False
+_bt_stop = threading.Event()
+_bt_thread = None
 _voice = None
 
 
@@ -83,14 +87,31 @@ def ensure_bt_connected():
             return False
 
 
-def start_bt_autoconnect(interval=10.0):
-    def _loop():
-        while True:
-            ensure_bt_connected()
-            time.sleep(interval)
+def start_bt_autoconnect(interval=config.BT_AUTOCONNECT_INTERVAL):
+    global _bt_thread
+    if _bt_thread is not None and _bt_thread.is_alive():
+        return _bt_thread
 
-    t = threading.Thread(target=_loop, daemon=True)
-    t.start()
+    _bt_stop.clear()
+
+    def _loop():
+        while not _bt_stop.is_set():
+            ensure_bt_connected()
+            _bt_stop.wait(interval)
+
+    _bt_thread = threading.Thread(target=_loop, daemon=True, name="bt-autoconnect")
+    _bt_thread.start()
+    return _bt_thread
+
+
+def stop_bt_autoconnect(timeout=2.0):
+    """Zastaví vlákno automatického pripájania BT reproduktora."""
+    global _bt_thread
+    _bt_stop.set()
+    thread = _bt_thread
+    if thread is not None and thread is not threading.current_thread():
+        thread.join(timeout=timeout)
+    _bt_thread = None
 
 
 def _prepare_bt_wav(in_path, out_path, volume):

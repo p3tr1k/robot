@@ -4,6 +4,36 @@ from unittest.mock import MagicMock
 
 import pytest
 
+# Moduly projektu, ktoré importujú hardvérové knižnice alebo ich konfiguráciu.
+PROJECT_MODULES = (
+    "config",
+    "arm",
+    "motors",
+    "ultrasonic",
+    "display",
+    "speech",
+    "face_greet",
+    "voice_qa",
+    "app",
+)
+
+HARDWARE_LIBRARIES = ("adafruit_servokit", "gpiozero", "spidev", "picamera2", "piper_tts", "piper")
+
+
+@pytest.fixture(autouse=True)
+def fresh_project_imports(monkeypatch):
+    """Každý test importuje moduly projektu odznova (žiadny stav z predošlých testov)."""
+    for name in PROJECT_MODULES:
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    yield
+
+
+@pytest.fixture
+def no_hardware_libraries(monkeypatch):
+    """Simuluje stroj bez hardvérových knižníc (import skončí ImportError)."""
+    for name in HARDWARE_LIBRARIES:
+        monkeypatch.setitem(sys.modules, name, None)
+
 
 @pytest.fixture
 def mock_rpi_hardware(monkeypatch):

@@ -3,7 +3,6 @@ import os
 import random
 import threading
 import time
-from pathlib import Path
 
 try:
     import cv2
@@ -13,17 +12,18 @@ except ImportError:
     HAS_CV2 = False
 
 import speech
+import config
 
 logger = logging.getLogger(__name__)
 
-BASE_DIR = Path("/home/robot/robot")
-MODELS_DIR = BASE_DIR / "models"
-FACES_DIR = BASE_DIR / "faces"
+BASE_DIR = config.BASE_DIR
+MODELS_DIR = config.MODELS_DIR
+FACES_DIR = config.FACES_DIR
 
-DETECTOR_MODEL = str(MODELS_DIR / "face_detection_yunet_2023mar.onnx")
-RECOGNIZER_MODEL = str(MODELS_DIR / "face_recognition_sface_2021dec.onnx")
+DETECTOR_MODEL = str(config.FACE_DETECTOR_MODEL)
+RECOGNIZER_MODEL = str(config.FACE_RECOGNIZER_MODEL)
 
-KNOWN_NAMES = ["Sofinka", "Adamko"]
+KNOWN_NAMES = list(config.KNOWN_NAMES)
 GREETINGS = {
     "Sofinka": [
         "Ahoj Sofinka!",
@@ -37,8 +37,8 @@ GREETINGS = {
     ],
 }
 
-COSINE_THRESHOLD = 0.363
-GREET_COOLDOWN = 90.0  # sekúnd medzi pozdravmi tej istej osoby
+COSINE_THRESHOLD = config.FACE_COSINE_THRESHOLD
+GREET_COOLDOWN = config.FACE_GREET_COOLDOWN  # sekúnd medzi pozdravmi tej istej osoby
 
 _lock = threading.RLock()
 _detector = None
@@ -57,10 +57,10 @@ def initialize():
             logger.warning("OpenCV nie je dostupné pre rozoznávanie tvárí.")
             return False
         if not os.path.exists(DETECTOR_MODEL) or not os.path.exists(RECOGNIZER_MODEL):
-            logger.warning("Modely YuNet/SFace chýbajú v /home/robot/robot/models.")
+            logger.warning(f"Modely YuNet/SFace chýbajú v {MODELS_DIR}.")
             return False
         try:
-            _detector = cv2.FaceDetectorYN.create(DETECTOR_MODEL, "", (640, 480), 0.75, 0.3, 5000)
+            _detector = cv2.FaceDetectorYN.create(DETECTOR_MODEL, "", config.CAMERA_SIZE, 0.75, 0.3, 5000)
             _recognizer = cv2.FaceRecognizerSF.create(RECOGNIZER_MODEL, "")
             for name in KNOWN_NAMES:
                 (FACES_DIR / name).mkdir(parents=True, exist_ok=True)

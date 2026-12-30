@@ -1,0 +1,216 @@
+"""Centrálna konfigurácia robota: piny, PCA9685 kanály, limity kĺbov, cesty a nastavenia.
+
+Pevné hardvérové hodnoty (piny, kanály, dorazy) sú obyčajné konštanty a nedajú sa
+prepísať cez prostredie. Prepísať sa dajú iba nehardvérové nastavenia (MAC reproduktora,
+ALSA zariadenie, model Gemini, HTTP server, cesty k modelom/fotkám) a to cez premenné
+prostredia alebo cez súbor `.env` (premenné prostredia majú prednosť).
+
+Modul nesmie importovať žiadny iný modul projektu ani hardvérové knižnice.
+"""
+
+import os
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent
+ENV_FILE = BASE_DIR / ".env"
+
+
+# --------------------------------------------------------------------------- #
+# Načítanie nastavení (.env + premenné prostredia)
+# --------------------------------------------------------------------------- #
+
+def read_env_file(path=None):
+    """Načíta jednoduchý `.env` súbor (KEY=VALUE) do slovníka. Chýbajúci súbor = prázdny slovník."""
+    env_path = Path(path) if path is not None else ENV_FILE
+    values = {}
+    try:
+        text = env_path.read_text(encoding="utf-8")
+    except OSError:
+        return values
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = value.strip().strip('"').strip("'")
+    return values
+
+
+def get_setting(name, default=None, environ=None, env_file=None):
+    """Vráti hodnotu nastavenia: premenná prostredia > `.env` súbor > default."""
+    env = os.environ if environ is None else environ
+    value = env.get(name)
+    if value is not None and value.strip():
+        return value.strip()
+    file_value = read_env_file(env_file).get(name)
+    if file_value:
+        return file_value
+    return default
+
+
+def _to_int(name, value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"Nastavenie {name} musí byť celé číslo, dostal som {value!r}.") from None
+
+
+def _to_path(value):
+    path = Path(str(value)).expanduser()
+    return path if path.is_absolute() else BASE_DIR / path
+
+
+def load_settings(environ=None, env_file=None):
+    """Zostaví prepísateľné nastavenia. Parametre sú pre testy; bežne sa nepoužívajú."""
+    env = os.environ if environ is None else environ
+    file_values = read_env_file(env_file)
+
+    def pick(name, default):
+        value = env.get(name)
+        if value is not None and value.strip():
+            return value.strip()
+        file_value = file_values.get(name)
+        if file_value:
+            return file_value
+        return default
+
+    return {
+        "bt_speaker_mac": pick("BT_SPEAKER_MAC", "28:37:13:57:E4:2E"),  # HUAWEI CM510
+        "alsa_capture_device": pick("ALSA_CAPTURE_DEVICE", "plughw:1,0"),
+        "gemini_model": pick("GEMINI_MODEL", "gemini-3-flash-preview"),
+        "http_host": pick("ROBOT_HTTP_HOST", "0.0.0.0"),
+        "http_port": _to_int("ROBOT_HTTP_PORT", pick("ROBOT_HTTP_PORT", "5000")),
+        "piper_model": _to_path(pick("ROBOT_PIPER_MODEL", BASE_DIR / "piper" / "sk_SK-lili-medium.onnx")),
+        "models_dir": _to_path(pick("ROBOT_MODELS_DIR", BASE_DIR / "models")),
+        "faces_dir": _to_path(pick("ROBOT_FACES_DIR", BASE_DIR / "faces")),
+    }
+
+
+_SETTINGS = load_settings()
+
+# --------------------------------------------------------------------------- #
+# Prepísateľné nastavenia
+# --------------------------------------------------------------------------- #
+
+BT_SPEAKER_MAC = _SETTINGS["bt_speaker_mac"]
+ALSA_CAPTURE_DEVICE = _SETTINGS["alsa_capture_device"]
+GEMINI_MODEL = _SETTINGS["gemini_model"]
+HTTP_HOST = _SETTINGS["http_host"]
+HTTP_PORT = _SETTINGS["http_port"]
+PIPER_MODEL = _SETTINGS["piper_model"]
+MODELS_DIR = _SETTINGS["models_dir"]
+FACES_DIR = _SETTINGS["faces_dir"]
+
+FACE_DETECTOR_MODEL = MODELS_DIR / "face_detection_yunet_2023mar.onnx"
+FACE_RECOGNIZER_MODEL = MODELS_DIR / "face_recognition_sface_2021dec.onnx"
+
+# --------------------------------------------------------------------------- #
+# Kamera
+# --------------------------------------------------------------------------- #
+
+CAMERA_SIZE = (640, 480)  # (šírka, výška)
+
+# --------------------------------------------------------------------------- #
+# Kolesá (BCM GPIO, PWM na IN pinoch H-mostíka)
+# --------------------------------------------------------------------------- #
+
+MOTOR_PINS = {"l_in1": 23, "l_in2": 16, "r_in3": 27, "r_in4": 22}
+MOTOR_PWM_FREQUENCY = 500       # Hz
+MOTOR_WATCHDOG_TIMEOUT = 0.5    # s bez príkazu -> automatické zastavenie
+
+# --------------------------------------------------------------------------- #
+# Ultrazvuk HY-SRF05 (ECHO cez delič 1k + 2k)
+# --------------------------------------------------------------------------- #
+
+ULTRASONIC_TRIGGER_PIN = 5
+ULTRASONIC_ECHO_PIN = 6
+ULTRASONIC_ECHO_TIMEOUT = 0.03  # s
+
+# --------------------------------------------------------------------------- #
+# 3.5" SPI displej
+# --------------------------------------------------------------------------- #
+
+DISPLAY_DC_PIN = 24
+DISPLAY_RST_PIN = 25
+DISPLAY_WIDTH = 480
+DISPLAY_HEIGHT = 320
+DISPLAY_SPI_BUS = 0
+DISPLAY_SPI_DEVICE = 0
+DISPLAY_SPI_SPEED_HZ = 32000000
+
+# --------------------------------------------------------------------------- #
+# PCA9685 servá: kanály, pulzné rozsahy, limity a predvolené uhly
+# --------------------------------------------------------------------------- #
+
+PCA9685_CHANNELS = 16
+
+ROTATE_CHANNEL = 8
+SHOULDER_A = 10
+SHOULDER_B = 11
+ELBOW_CHANNEL = 12
+WRIST_CHANNEL = 13
+GRIP_CHANNEL = 15
+PAN_CHANNEL = 0
+TILT_CHANNEL = 1
+
+SERVO_PULSE_RANGES = {
+    ROTATE_CHANNEL: (800, 2550),
+    SHOULDER_A: (500, 2550),
+    SHOULDER_B: (500, 2550),
+    ELBOW_CHANNEL: (500, 2550),
+    WRIST_CHANNEL: (500, 2550),
+    GRIP_CHANNEL: (500, 2500),
+    PAN_CHANNEL: (500, 2500),
+    TILT_CHANNEL: (500, 2500),
+}
+
+SAFE_MIN = 0
+SAFE_MAX = 180
+
+GRIP_SAFE_MIN = 80
+GRIP_SAFE_MAX = 145
+
+ELBOW_SAFE_MIN = 30
+ELBOW_SAFE_MAX = 180
+
+ROTATE_SAFE_MIN = 90
+ROTATE_SAFE_MAX = 155
+
+PAN_SAFE_MIN = 45
+PAN_SAFE_MAX = 155
+
+DEFAULT_ANGLES = {
+    ROTATE_CHANNEL: 100,
+    SHOULDER_A: 10,
+    SHOULDER_B: 170,
+    ELBOW_CHANNEL: 180,
+    WRIST_CHANNEL: 90,
+    GRIP_CHANNEL: 120,
+    PAN_CHANNEL: 100,
+    TILT_CHANNEL: 130,
+}
+
+STEP = 2
+GRIP_STEP = 5
+
+# --------------------------------------------------------------------------- #
+# Reč (Bluetooth reproduktor + Piper)
+# --------------------------------------------------------------------------- #
+
+SPEECH_DEFAULT_VOLUME = 0.50
+SPEECH_TARGET_RATE = 48000
+BT_AUTOCONNECT_INTERVAL = 10.0  # s
+
+# --------------------------------------------------------------------------- #
+# Rozpoznávanie tvárí
+# --------------------------------------------------------------------------- #
+
+KNOWN_NAMES = ["Sofinka", "Adamko"]
+FACE_COSINE_THRESHOLD = 0.363
+FACE_GREET_COOLDOWN = 90.0  # s medzi pozdravmi tej istej osoby
+
+# --------------------------------------------------------------------------- #
+# Životný cyklus aplikácie
+# --------------------------------------------------------------------------- #
+
+SHUTDOWN_THREAD_JOIN_TIMEOUT = 3.0  # s na vlákno pri stop_hardware()

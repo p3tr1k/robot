@@ -1,71 +1,58 @@
-from adafruit_servokit import ServoKit
+try:
+    from adafruit_servokit import ServoKit
+except ImportError:  # knižnica nie je k dispozícii (napr. vývoj na ThinkPade)
+    ServoKit = None
 import time
 import logging
 import threading
 
+import config
+from config import (
+    ROTATE_CHANNEL,
+    SHOULDER_A,
+    SHOULDER_B,
+    ELBOW_CHANNEL,
+    WRIST_CHANNEL,
+    GRIP_CHANNEL,
+    PAN_CHANNEL,
+    TILT_CHANNEL,
+    SAFE_MIN,
+    SAFE_MAX,
+    GRIP_SAFE_MIN,
+    GRIP_SAFE_MAX,
+    ELBOW_SAFE_MIN,
+    ELBOW_SAFE_MAX,
+    ROTATE_SAFE_MIN,
+    ROTATE_SAFE_MAX,
+    PAN_SAFE_MIN,
+    PAN_SAFE_MAX,
+    STEP,
+    GRIP_STEP,
+)
+
 logger = logging.getLogger(__name__)
 
-# Singleton inštancia pre celého robota
-try:
-    kit = ServoKit(channels=16)
-except Exception as e:
-    logger.error(f"Nepodarilo sa inicializovať ServoKit: {e}")
-    kit = None
+# Singleton inštancia pre celého robota. Vytvorí ju až initialize_arm() (nie pri importe).
+kit = None
 
-# Kanály
-ROTATE_CHANNEL = 8
-SHOULDER_A = 10
-SHOULDER_B = 11
-ELBOW_CHANNEL = 12
-WRIST_CHANNEL = 13
-GRIP_CHANNEL = 15
-PAN_CHANNEL = 0
-TILT_CHANNEL = 1 # Opravene podla realneho spravania
 
-# Nastavenie rozsahov
-if kit:
-    kit.servo[ROTATE_CHANNEL].set_pulse_width_range(800, 2550)
-    kit.servo[SHOULDER_A].set_pulse_width_range(500, 2550)
-    kit.servo[SHOULDER_B].set_pulse_width_range(500, 2550)
-    kit.servo[ELBOW_CHANNEL].set_pulse_width_range(500, 2550)
-    kit.servo[WRIST_CHANNEL].set_pulse_width_range(500, 2550)
-    kit.servo[GRIP_CHANNEL].set_pulse_width_range(500, 2500) # Rozšírené na štandard pre väčší rozsah pohybu
-    kit.servo[PAN_CHANNEL].set_pulse_width_range(500, 2500)
-    kit.servo[TILT_CHANNEL].set_pulse_width_range(500, 2500)
+def _create_kit():
+    """Vytvorí ServoKit a nastaví pulzné rozsahy serv. Pri zlyhaní vráti None."""
+    if ServoKit is None:
+        logger.error("Nepodarilo sa inicializovať ServoKit: knižnica adafruit_servokit nie je nainštalovaná.")
+        return None
+    try:
+        new_kit = ServoKit(channels=config.PCA9685_CHANNELS)
+        for channel, (min_pulse, max_pulse) in config.SERVO_PULSE_RANGES.items():
+            new_kit.servo[channel].set_pulse_width_range(min_pulse, max_pulse)
+        return new_kit
+    except Exception as e:
+        logger.error(f"Nepodarilo sa inicializovať ServoKit: {e}")
+        return None
 
-# Bezpečné limity pre MG996R (prevencia bzučania a mechanického namáhania)
-SAFE_MIN = 0 # Odomknuté na absolútne minimum
-SAFE_MAX = 180 # Odomknuté na absolútne maximum
-
-# Špecifické limity pre Gripper (aby sa nezasekával v extrémoch a vládal sa vrátiť)
-# Obmedzené na 80 stupňov dráhy, pretože väčšina 3D tlačených mechanizmov sa pri viac ako 90° prevráti cez mŕtvy bod
-GRIP_SAFE_MIN = 80 
-GRIP_SAFE_MAX = 145 # Znížené zo 150 na 145 (zatváralo sa až príliš)
-
-# Špecifické limity pre Lakeť (aby pri down pohybe netlačil do samotného ramena)
-# 180 je horná (vystretá) poloha. Dolnú polohu obmedzíme, aby neschádzal príliš nízko.
-ELBOW_SAFE_MIN = 30 # Upraviteľný limit, aby lakeť neschádzal príliš dole
-ELBOW_SAFE_MAX = 180
-
-# Špecifické limity pre Rotáciu základne (aby nenarážalo do kamery na chrbte)
-ROTATE_SAFE_MIN = 90 # Ešte viac skrátené o 15 stupňov doľava (na 90)
-ROTATE_SAFE_MAX = 155 # Posunuté o 10 stupňov doprava
-
-# Limity pre rotáciu kamery (PAN) - obmedzené na 110 stupňov, posunuté o 10° vľavo
-PAN_SAFE_MIN = 45 # (100 - 55) Zmenšili sme dosah doprava
-PAN_SAFE_MAX = 155 # (100 + 55) Zväčšili sme dosah doľava
 
 # Predvolené (stredové/oddychové) uhly
-default_angles = {
-    ROTATE_CHANNEL: 100,
-    SHOULDER_A: 10,  # Zmenené z 170 na 10 kvôli prehodeniu ľavého/pravého serva
-    SHOULDER_B: 170, # Zmenené z 10 na 170 
-    ELBOW_CHANNEL: 180,
-    WRIST_CHANNEL: 90,
-    GRIP_CHANNEL: 120, # Nastavený na stred nového rozsahu
-    PAN_CHANNEL: 100,  # Posunutý stred o 10° doľava kvôli mechanickému posunu
-    TILT_CHANNEL: 130  # Posunuté o ďalších 20° nadol pre lepšie parkovanie kamery (spolu o 40°)
-}
+default_angles = dict(config.DEFAULT_ANGLES)
 
 # Pamäť poslednej polohy (aby sme po release nezačínali vždy od 90)
 current_angles = default_angles.copy()
@@ -90,6 +77,9 @@ def move_shoulder(angle):
     move_servo(SHOULDER_B, 180 - safe_angle)
 
 def initialize_arm():
+    global kit
+    if kit is None:
+        kit = _create_kit()
     # Zabezpečíme, že po štarte (alebo reštarte aplikácie) sa do serv neposiela žiadny "duch" PWM signál, 
     # ktorý by ich mohol držať v napätí a prehrievať, kým užívateľ nevydá prvý príkaz.
     logger.info("Inicializujem rameno: Vypínam všetky PWM signály (Release).")
@@ -120,10 +110,6 @@ def release_servos():
         logger.info("Rameno uvoľnené. Odhad polohy: Padlo dozadu (10°).")
     else:
         logger.info("Rameno uvoľnené. Odhad polohy: Zostalo stáť kolmo.")
-
-# Krok pre plynulejší a pomalší pohyb
-STEP = 2 # Zvýšené z 1 na 2 kvôli pomalšiemu intervalu na webe (100ms)
-GRIP_STEP = 5 # Umiernený krok, 10 bolo po odstránení lagov priveľa
 
 def rotate_left():
     curr = current_angles.get(ROTATE_CHANNEL, 100)
@@ -329,6 +315,19 @@ def park_arm():
     logger.info("Rameno úspešne zaparkované na chrbte.")
 
 
+def _cancel_timers():
+    """Zruší čakajúce časovače (gripper/kamera), aby po ukončení nezostali žiadne vlákna."""
+    global grip_timer, cam_timer
+    for timer in (grip_timer, cam_timer):
+        if timer is not None:
+            timer.cancel()
+    grip_timer = None
+    cam_timer = None
+
+
 def cleanup():
+    global kit
     # park_arm() # Nateraz ZAKÁZANÉ. Spôsobuje mechanické kolízie pri vypínaní.
+    _cancel_timers()
     release_servos()
+    kit = None

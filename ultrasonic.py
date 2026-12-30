@@ -1,17 +1,23 @@
-from gpiozero import OutputDevice, InputDevice
+try:
+    from gpiozero import OutputDevice, InputDevice
+except ImportError:  # knižnica nie je k dispozícii (napr. vývoj na ThinkPade)
+    OutputDevice = None
+    InputDevice = None
 import logging
 import threading
 import time
 
+import config
+
 logger = logging.getLogger(__name__)
 
-TRIGGER_PIN = 5  # Pin 29
-ECHO_PIN = 6     # Pin 31 (cez odporový delič 1k + 2k)
+TRIGGER_PIN = config.ULTRASONIC_TRIGGER_PIN  # Pin 29
+ECHO_PIN = config.ULTRASONIC_ECHO_PIN        # Pin 31 (cez odporový delič 1k + 2k)
 
 _trig = None
 _echo = None
 _sensor_lock = threading.RLock()
-_ECHO_TIMEOUT = 0.03  # max 30 ms čakanie (cca 5 m), nikdy nezamrzne
+_ECHO_TIMEOUT = config.ULTRASONIC_ECHO_TIMEOUT  # max 30 ms čakanie (cca 5 m), nikdy nezamrzne
 
 
 def initialize_sensor():
@@ -20,9 +26,11 @@ def initialize_sensor():
         if _trig is not None:
             return
         try:
+            if OutputDevice is None or InputDevice is None:
+                raise RuntimeError("knižnica gpiozero nie je nainštalovaná")
             _trig = OutputDevice(TRIGGER_PIN, initial_value=False)
             _echo = InputDevice(ECHO_PIN, pull_up=False)
-            logger.info("Ultrazvukový senzor inicializovaný (TRIG=GPIO5, ECHO=GPIO6).")
+            logger.info(f"Ultrazvukový senzor inicializovaný (TRIG=GPIO{TRIGGER_PIN}, ECHO=GPIO{ECHO_PIN}).")
         except Exception as e:
             logger.error(f"Chyba pri inicializácii ultrazvuku: {e}")
             _trig = None

@@ -1,17 +1,25 @@
-from gpiozero import OutputDevice
+try:
+    from gpiozero import OutputDevice
+except ImportError:  # knižnica nie je k dispozícii (napr. vývoj na ThinkPade)
+    OutputDevice = None
 from PIL import Image, ImageDraw, ImageFont
 import logging
 import socket
-import spidev
+try:
+    import spidev
+except ImportError:  # knižnica nie je k dispozícii (napr. vývoj na ThinkPade)
+    spidev = None
 import threading
 import time
 
+import config
+
 logger = logging.getLogger(__name__)
 
-DC_PIN = 24
-RST_PIN = 25
-WIDTH = 480
-HEIGHT = 320
+DC_PIN = config.DISPLAY_DC_PIN
+RST_PIN = config.DISPLAY_RST_PIN
+WIDTH = config.DISPLAY_WIDTH
+HEIGHT = config.DISPLAY_HEIGHT
 
 _dc = None
 _rst = None
@@ -69,11 +77,13 @@ def initialize_display():
         if _initialized:
             return
         try:
+            if OutputDevice is None or spidev is None:
+                raise RuntimeError("knižnica gpiozero alebo spidev nie je nainštalovaná")
             _dc = OutputDevice(DC_PIN)
             _rst = OutputDevice(RST_PIN)
             _spi = spidev.SpiDev()
-            _spi.open(0, 0)
-            _spi.max_speed_hz = 32000000
+            _spi.open(config.DISPLAY_SPI_BUS, config.DISPLAY_SPI_DEVICE)
+            _spi.max_speed_hz = config.DISPLAY_SPI_SPEED_HZ
             _spi.mode = 0
 
             _rst.on()

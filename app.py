@@ -1,10 +1,19 @@
-from flask import Flask, Response, render_template, jsonify, request
+import atexit
+import logging
+import random
+import signal
+import subprocess
+import threading
+import time
+
+from flask import Blueprint, Flask, Response, jsonify, render_template, request
+
 try:
     from picamera2 import Picamera2
     HAS_PICAMERA = True
 except ImportError:
+    Picamera2 = None
     HAS_PICAMERA = False
-    print("Picamera2 nie je k dispozícii.")
 
 HAS_NUMPY = False
 try:
@@ -15,15 +24,8 @@ try:
 except ImportError:
     HAS_CV2 = False
     HAS_NUMPY = False
-    print("OpenCV (cv2) alebo NumPy nie je k dispozícii.")
 
-import threading
-import logging
-import time
-import subprocess
-import random
-import atexit
-
+import config
 import arm
 import motors
 import ultrasonic
@@ -32,66 +34,104 @@ import speech
 import face_greet
 import voice_qa
 
-# Nastavenie logovania
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
-app = Flask(__name__)
+# Blueprint s routami; Flask aplikáciu vytvára create_app() (bez dotyku hardvéru).
+bp = Blueprint("robot", __name__)
 
 # Globálny zámok a cache pre snímky
 frame_lock = threading.Lock()
 hardware_lock = threading.Lock() # Zámok na prevenciu súbežného behu motorov a serv
 latest_frame = None
 
-# Inicializácia kamery
+# Kamera (inicializuje ju start_hardware)
 picam2 = None
 cap = None
 use_opencv_cam = False
 
-if HAS_PICAMERA:
-    try:
-        picam2 = Picamera2()
-        config = picam2.create_video_configuration(main={"size": (640, 480)})
-        picam2.configure(config)
-        picam2.start()
-        logger.info("Kamera úspešne spustená cez Picamera2.")
-    except Exception as e:
-        logger.warning(f"Zlyhanie Picamera2: {e}. Skúšam OpenCV...")
-        picam2 = None
+# Životný cyklus hardvéru a vlákien
+_stop_event = threading.Event()
+_lifecycle_lock = threading.RLock()
+_hardware_started = False
+_threads = []
 
-if picam2 is None and HAS_CV2:
-    try:
-        cap = cv2.VideoCapture(0)
-        # Nastavenie rozlíšenia na 640x480 pre konzistentnosť a rýchlosť
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-        if cap.isOpened():
-            use_opencv_cam = True
-            logger.info("Kamera úspešne spustená cez OpenCV (VideoCapture).")
-        else:
-            logger.error("Nepodarilo sa otvoriť kameru cez OpenCV.")
+
+# --------------------------------------------------------------------------- #
+# Kamera a pomocné funkcie
+# --------------------------------------------------------------------------- #
+
+def _init_camera():
+    global picam2, cap, use_opencv_cam
+    picam2 = None
+    cap = None
+    use_opencv_cam = False
+
+    if not HAS_PICAMERA:
+        logger.warning("Picamera2 nie je k dispozícii.")
+    if not HAS_CV2:
+        logger.warning("OpenCV (cv2) alebo NumPy nie je k dispozícii.")
+
+    width, height = config.CAMERA_SIZE
+
+    if HAS_PICAMERA:
+        try:
+            picam2 = Picamera2()
+            camera_config = picam2.create_video_configuration(main={"size": (width, height)})
+            picam2.configure(camera_config)
+            picam2.start()
+            logger.info("Kamera úspešne spustená cez Picamera2.")
+        except Exception as e:
+            logger.warning(f"Zlyhanie Picamera2: {e}. Skúšam OpenCV...")
+            picam2 = None
+
+    if picam2 is None and HAS_CV2:
+        try:
+            cap = cv2.VideoCapture(0)
+            # Nastavenie rozlíšenia pre konzistentnosť a rýchlosť
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+            if cap.isOpened():
+                use_opencv_cam = True
+                logger.info("Kamera úspešne spustená cez OpenCV (VideoCapture).")
+            else:
+                logger.error("Nepodarilo sa otvoriť kameru cez OpenCV.")
+                cap = None
+        except Exception as e:
+            logger.error(f"Zlyhanie OpenCV kamery: {e}")
             cap = None
-    except Exception as e:
-        logger.error(f"Zlyhanie OpenCV kamery: {e}")
-        cap = None
 
-if picam2 is None and not use_opencv_cam:
-    logger.warning("Spúšťam bez aktívnej kamery (žiadna kamera nebola detegovaná).")
+    if picam2 is None and not use_opencv_cam:
+        logger.warning("Spúšťam bez aktívnej kamery (žiadna kamera nebola detegovaná).")
 
-# Inicializácia hardvéru
-motors.initialize_motors()
-arm.initialize_arm()
-ultrasonic.initialize_sensor()
-display.initialize_display()
-speech.start_bt_autoconnect()
-face_greet.initialize()
+
+def _release_camera():
+    global picam2, cap, use_opencv_cam
+    cam, picam2 = picam2, None
+    capture, cap = cap, None
+    use_opencv_cam = False
+    if cam:
+        try:
+            cam.stop()
+        except Exception as e:
+            logger.error(f"Chyba pri zastavení Picamera2: {e}")
+        try:
+            cam.close()
+        except Exception as e:
+            logger.error(f"Chyba pri uvoľnení Picamera2: {e}")
+    if capture:
+        try:
+            capture.release()
+        except Exception as e:
+            logger.error(f"Chyba pri uvoľnení OpenCV kamery: {e}")
+
 
 def generate_placeholder_frame(message="Kamera offline"):
     if not HAS_CV2 or not HAS_NUMPY:
         return None
     try:
-        # Vytvorí čierny obrázok 640x480
-        img = np.zeros((480, 640, 3), dtype=np.uint8)
+        # Vytvorí čierny obrázok v rozlíšení kamery
+        width, height = config.CAMERA_SIZE
+        img = np.zeros((height, width, 3), dtype=np.uint8)
         font = cv2.FONT_HERSHEY_SIMPLEX
         text_size = cv2.getTextSize(message, font, 0.8, 2)[0]
         text_x = (img.shape[1] - text_size[0]) // 2
@@ -102,6 +142,7 @@ def generate_placeholder_frame(message="Kamera offline"):
     except Exception as e:
         logger.error(f"Chyba pri generovaní placeholderu: {e}")
         return None
+
 
 def capture_frames():
     global latest_frame
@@ -114,32 +155,31 @@ def capture_frames():
             with frame_lock:
                 latest_frame = placeholder
         return
-    
-    while True:
+
+    while not _stop_event.is_set():
         try:
-            if picam2:
-                frame = picam2.capture_array()
+            cam = picam2
+            capture = cap
+            if cam:
+                frame = cam.capture_array()
                 frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            elif use_opencv_cam and cap:
-                ret, frame = cap.read()
+            elif use_opencv_cam and capture:
+                ret, frame = capture.read()
                 if not ret:
                     logger.warning("Nepodarilo sa načítať snímku z OpenCV kamery.")
-                    time.sleep(0.1)
+                    _stop_event.wait(0.1)
                     continue
-                pass # Rotacia bola odstranena podla ziadosti uuzivatela
             else:
                 break
-            
+
             _, buffer = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 70])
             with frame_lock:
                 latest_frame = buffer.tobytes()
-            time.sleep(0.03)
+            _stop_event.wait(0.03)
         except Exception as e:
             logger.error(f"Chyba pri snímaní: {e}")
-            time.sleep(0.5) # Krátky sleep pred ďalším pokusom
+            _stop_event.wait(0.5) # Krátky sleep pred ďalším pokusom
 
-# Spustenie snímania v samostatnom vlákne
-threading.Thread(target=capture_frames, daemon=True).start()
 
 def _display_loop():
     last_dist = None
@@ -147,7 +187,7 @@ def _display_loop():
     next_look = time.monotonic() + 2.5
     next_blink = time.monotonic() + 4.0
 
-    while True:
+    while not _stop_event.is_set():
         try:
             if not display.is_light_on():
                 now = time.monotonic()
@@ -156,7 +196,7 @@ def _display_loop():
 
                 if now >= next_blink:
                     display.show_face(distance_cm=dist, look_x=look_x, look_y=look_y, blink=True)
-                    time.sleep(0.15)
+                    _stop_event.wait(0.15)
                     display.show_face(distance_cm=dist, look_x=look_x, look_y=look_y, blink=False)
                     last_dist = dist
                     next_blink = time.monotonic() + random.uniform(3.0, 6.0)
@@ -170,12 +210,11 @@ def _display_loop():
                     last_dist = dist
         except Exception as e:
             logger.error(f"Chyba pri aktualizácii displeja: {e}")
-        time.sleep(0.35)
+        _stop_event.wait(0.35)
 
-threading.Thread(target=_display_loop, daemon=True).start()
 
 def _face_loop():
-    while True:
+    while not _stop_event.is_set():
         try:
             with frame_lock:
                 frame_bytes = latest_frame
@@ -183,17 +222,14 @@ def _face_loop():
                 face_greet.process_jpeg(frame_bytes)
         except Exception as e:
             logger.error(f"Chyba pri rozoznávaní tvárí: {e}")
-        time.sleep(1.2)
-
-threading.Thread(target=_face_loop, daemon=True).start()
-
+        _stop_event.wait(1.2)
 
 
 def generate_frames():
-    while True:
+    while not _stop_event.is_set():
         with frame_lock:
             frame_to_send = latest_frame
-        
+
         if frame_to_send:
             yield (b'--frame\r\n'
                    b'Content-Type: image/jpeg\r\n\r\n' + frame_to_send + b'\r\n')
@@ -206,34 +242,103 @@ def generate_frames():
                        b'Content-Type: image/jpeg\r\n\r\n' + placeholder + b'\r\n')
             time.sleep(0.1)
 
-def cleanup():
-    logger.info("Spúšťam bezpečné ukončenie hardvéru...")
-    motors.cleanup()
-    arm.cleanup()
-    ultrasonic.cleanup()
-    display.cleanup()
-    if picam2:
-        try:
-            picam2.stop()
-        except Exception as e:
-            logger.error(f"Chyba pri zastavení Picamera2: {e}")
-    if cap:
-        try:
-            cap.release()
-        except Exception as e:
-            logger.error(f"Chyba pri uvoľnení OpenCV kamery: {e}")
 
-atexit.register(cleanup)
+# --------------------------------------------------------------------------- #
+# Životný cyklus hardvéru
+# --------------------------------------------------------------------------- #
 
-@app.route('/')
+def _start_thread(target, name):
+    thread = threading.Thread(target=target, daemon=True, name=name)
+    thread.start()
+    _threads.append(thread)
+    return thread
+
+
+def start_hardware():
+    """Inicializuje kameru, periférie a spustí vlákna na pozadí (idempotentné)."""
+    global _hardware_started
+    with _lifecycle_lock:
+        if _hardware_started:
+            return
+        _stop_event.clear()
+        _hardware_started = True
+        try:
+            _init_camera()
+            motors.initialize_motors()
+            arm.initialize_arm()
+            ultrasonic.initialize_sensor()
+            display.initialize_display()
+            speech.start_bt_autoconnect()
+            face_greet.initialize()
+
+            _start_thread(capture_frames, "capture-frames")
+            _start_thread(_display_loop, "display-loop")
+            _start_thread(_face_loop, "face-loop")
+        except Exception:
+            logger.exception("Štart hardvéru zlyhal, uvoľňujem už spustené zdroje.")
+            stop_hardware()
+            raise
+
+
+def _safe_call(label, func):
+    try:
+        func()
+    except Exception:
+        logger.exception(f"Chyba pri ukončení: {label}")
+
+
+def stop_hardware():
+    """Zastaví vlákna a uvoľní motory, servá, senzor, displej a kameru (idempotentné)."""
+    global _hardware_started
+    with _lifecycle_lock:
+        if not _hardware_started:
+            return
+        logger.info("Spúšťam bezpečné ukončenie hardvéru...")
+        _stop_event.set()
+        _safe_call("Bluetooth autoconnect", speech.stop_bt_autoconnect)
+
+        current = threading.current_thread()
+        for thread in list(_threads):
+            if thread is current:
+                continue
+            thread.join(timeout=config.SHUTDOWN_THREAD_JOIN_TIMEOUT)
+            if thread.is_alive():
+                logger.warning(f"Vlákno {thread.name} sa do limitu nezastavilo.")
+        _threads.clear()
+
+        _safe_call("motory", motors.cleanup)
+        _safe_call("rameno", arm.cleanup)
+        _safe_call("ultrazvuk", ultrasonic.cleanup)
+        _safe_call("displej", display.cleanup)
+        _safe_call("kamera", _release_camera)
+        _hardware_started = False
+
+
+def _handle_sigterm(signum, frame):
+    """SIGTERM (napr. `systemctl restart`): ukonči hlavné vlákno -> finally -> stop_hardware()."""
+    if _stop_event.is_set():
+        return  # ukončenie už prebieha
+    logger.info(f"Prijatý signál {signum}, ukončujem...")
+    raise SystemExit(0)
+
+
+def install_signal_handlers():
+    signal.signal(signal.SIGTERM, _handle_sigterm)
+
+
+# --------------------------------------------------------------------------- #
+# Routy
+# --------------------------------------------------------------------------- #
+
+@bp.route('/')
 def index():
     return render_template('index.html')
 
-@app.route('/video_feed')
+@bp.route('/video_feed')
 def video_feed():
     return Response(generate_frames(), mimetype='multipart/x-mixed-replace; boundary=frame')
 
-@app.route('/command/<action>', methods=['POST'])
+@bp.route('/command/<action>', methods=['POST'])
 def handle_command(action):
     try:
         # Mapovanie príkazov na funkcie
@@ -273,13 +378,13 @@ def handle_command(action):
         return jsonify({"status": "error", "message": str(e)}), 500
 
 
-@app.route('/distance', methods=['GET'])
+@bp.route('/distance', methods=['GET'])
 def get_distance():
     dist = ultrasonic.get_distance_cm()
     return jsonify({'distance_cm': dist}), 200
 
 
-@app.route('/toggle_light', methods=['POST'])
+@bp.route('/toggle_light', methods=['POST'])
 def toggle_light_endpoint():
     dist = ultrasonic.get_distance_cm()
     state = display.toggle_light(distance_cm=dist)
@@ -288,20 +393,20 @@ def toggle_light_endpoint():
 
 def _perform_shutdown():
     try:
-        cleanup()
+        stop_hardware()
     except Exception as e:
         logger.error(f"Chyba pri cleanup pred vypnutím: {e}")
     subprocess.run(["sudo", "/usr/sbin/shutdown", "-h", "now"], check=False)
 
 
-@app.route('/shutdown', methods=['POST'])
+@bp.route('/shutdown', methods=['POST'])
 def shutdown_robot():
     logger.info("Požiadavka na vypnutie robota z webového rozhrania.")
     threading.Timer(0.4, _perform_shutdown).start()
     return jsonify({'status': 'success', 'message': 'Vypínam robota...'}), 200
 
 
-@app.route('/speak', methods=['POST'])
+@bp.route('/speak', methods=['POST'])
 def speak_endpoint():
     data = request.get_json(silent=True) or {}
     text = data.get('text', '')
@@ -312,12 +417,12 @@ def speak_endpoint():
     return jsonify({'status': 'success'}), 200
 
 
-@app.route('/faces/status', methods=['GET'])
+@bp.route('/faces/status', methods=['GET'])
 def faces_status():
     return jsonify({'counts': face_greet.get_counts()}), 200
 
 
-@app.route('/faces/capture', methods=['POST'])
+@bp.route('/faces/capture', methods=['POST'])
 def faces_capture():
     data = request.get_json(silent=True) or {}
     name = data.get('name', '')
@@ -327,7 +432,7 @@ def faces_capture():
     return jsonify({'status': 'success' if ok else 'error', 'message': message, 'counts': counts}), (200 if ok else 400)
 
 
-@app.route('/voice/ask', methods=['POST'])
+@bp.route('/voice/ask', methods=['POST'])
 def voice_ask():
     data = request.get_json(silent=True) or {}
     duration = data.get('duration', 5)
@@ -341,7 +446,7 @@ def voice_ask():
         'message': message,
     }), (200 if ok else 400)
 
-@app.route('/release_servos', methods=['POST'])
+@bp.route('/release_servos', methods=['POST'])
 def release_servos():
     try:
         with hardware_lock:
@@ -351,6 +456,30 @@ def release_servos():
         logger.error(f"Chyba pri uvoľnení serv: {e}")
         return jsonify({'status': 'error', 'message': str(e)}), 500
 
+
+# --------------------------------------------------------------------------- #
+# Vstupné body
+# --------------------------------------------------------------------------- #
+
+def create_app():
+    """Vytvorí Flask aplikáciu. Nedotýka sa hardvéru ani nespúšťa vlákna."""
+    flask_app = Flask(__name__)
+    flask_app.register_blueprint(bp)
+    return flask_app
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+    flask_app = create_app()
+    install_signal_handlers()
+    atexit.register(stop_hardware)
+    try:
+        start_hardware()
+        # Na Trixie odporúčam vypnúť debug mód, ak nie je nevyhnutný
+        flask_app.run(host=config.HTTP_HOST, port=config.HTTP_PORT, debug=False, threaded=True)
+    finally:
+        stop_hardware()
+
+
 if __name__ == '__main__':
-    # Na Trixie odporúčam vypnúť debug mód, ak nie je nevyhnutný
-    app.run(host='0.0.0.0', port=5000, debug=False, threaded=True)
+    main()

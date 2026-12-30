@@ -14,12 +14,13 @@ import numpy as np
 
 import face_greet
 import speech
+import config
 
 logger = logging.getLogger(__name__)
 
-ENV_FILE = Path("/home/robot/robot/.env")
-CAPTURE_DEVICE = "plughw:1,0"
-GEMINI_MODEL = "gemini-3-flash-preview"
+ENV_FILE = config.ENV_FILE
+CAPTURE_DEVICE = config.ALSA_CAPTURE_DEVICE
+GEMINI_MODEL = config.GEMINI_MODEL
 
 _qa_lock = threading.Lock()
 _busy_until = 0.0
@@ -31,18 +32,7 @@ def is_busy():
 
 
 def _load_api_key():
-    key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if key:
-        return key
-    if ENV_FILE.exists():
-        for line in ENV_FILE.read_text().splitlines():
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            k, v = line.split("=", 1)
-            if k.strip() == "GEMINI_API_KEY":
-                return v.strip().strip('"').strip("'")
-    return ""
+    return config.get_setting("GEMINI_API_KEY", "", env_file=ENV_FILE) or ""
 
 
 def record_audio_16k_wav(duration=5):
@@ -110,7 +100,7 @@ def ask_gemini(wav_bytes, jpeg_bytes=None, person_name=None):
     """Pošle audio otázku (a voliteľne fotku + meno dieťaťa) do Gemini API."""
     api_key = _load_api_key()
     if not api_key:
-        return None, "Chýba GEMINI_API_KEY v /home/robot/robot/.env"
+        return None, f"Chýba GEMINI_API_KEY v {ENV_FILE}"
 
     if person_name:
         intro = (
@@ -191,7 +181,7 @@ def listen_and_answer(duration=5, jpeg_bytes=None):
 
     try:
         if not _load_api_key():
-            return False, None, None, "Najprv nastav GEMINI_API_KEY v /home/robot/robot/.env."
+            return False, None, None, f"Najprv nastav GEMINI_API_KEY v {ENV_FILE}."
 
         import time as _t
         global _busy_until

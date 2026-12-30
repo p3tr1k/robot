@@ -1,7 +1,12 @@
-from gpiozero import PWMOutputDevice
+try:
+    from gpiozero import PWMOutputDevice
+except ImportError:  # knižnica nie je k dispozícii (napr. vývoj na ThinkPade)
+    PWMOutputDevice = None
 import logging
 import threading
 import time
+
+import config
 
 logger = logging.getLogger(__name__)
 
@@ -15,8 +20,8 @@ _motor_lock = threading.RLock()
 _watchdog_timer = None
 _current_dir = None
 _current_speed = 0.0
-WATCHDOG_TIMEOUT = 0.5  # sekúnd bez príkazu -> automatické zastavenie
-PWM_FREQUENCY = 500     # Hz (frekvencia spínania PWM, nie rýchlosť)
+WATCHDOG_TIMEOUT = config.MOTOR_WATCHDOG_TIMEOUT  # sekúnd bez príkazu -> automatické zastavenie
+PWM_FREQUENCY = config.MOTOR_PWM_FREQUENCY        # Hz (frekvencia spínania PWM, nie rýchlosť)
 
 
 def _cancel_watchdog():
@@ -40,10 +45,13 @@ def initialize_motors():
         if l_in1 is not None:
             return
         try:
-            l_in1 = PWMOutputDevice(23, frequency=PWM_FREQUENCY)
-            l_in2 = PWMOutputDevice(16, frequency=PWM_FREQUENCY)
-            r_in3 = PWMOutputDevice(27, frequency=PWM_FREQUENCY)
-            r_in4 = PWMOutputDevice(22, frequency=PWM_FREQUENCY)
+            if PWMOutputDevice is None:
+                raise RuntimeError("knižnica gpiozero nie je nainštalovaná")
+            pins = config.MOTOR_PINS
+            l_in1 = PWMOutputDevice(pins["l_in1"], frequency=PWM_FREQUENCY)
+            l_in2 = PWMOutputDevice(pins["l_in2"], frequency=PWM_FREQUENCY)
+            r_in3 = PWMOutputDevice(pins["r_in3"], frequency=PWM_FREQUENCY)
+            r_in4 = PWMOutputDevice(pins["r_in4"], frequency=PWM_FREQUENCY)
             logger.info("Motory inicializované (PWM 500 Hz + 0.5s watchdog).")
         except Exception as e:
             logger.error(f"Chyba pri inicializácii motorov: {e}")
