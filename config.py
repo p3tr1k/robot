@@ -252,6 +252,11 @@ PARKED_ROTATE_TOLERANCE = 3
 STEP = 2
 GRIP_STEP = 5
 
+# Plynulý server-side manuálny pohyb ramena a kamery (jog loop)
+MANUAL_STEP = 1                 # krok v stupňoch na jeden tik lokálnej slučky
+MANUAL_STEP_DELAY = 0.025       # s medzi 1° krokmi (~40°/s, rovnaká plynulosť ako park_arm)
+MANUAL_JOG_WATCHDOG = 0.25      # s bez HTTP heartbeatu z UI -> automatické zastavenie pohybu
+
 # --------------------------------------------------------------------------- #
 # Reč (Bluetooth reproduktor + Piper)
 # --------------------------------------------------------------------------- #

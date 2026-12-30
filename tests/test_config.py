@@ -69,6 +69,9 @@ def test_config_values_match_pre_refactor_baseline():
     assert c.PARKED_ELBOW_MIN == 175
     assert c.PARKED_ROTATE_TOLERANCE == 3
     assert (c.STEP, c.GRIP_STEP) == (2, 5)
+    assert c.MANUAL_STEP == 1
+    assert c.MANUAL_STEP_DELAY == 0.025
+    assert c.MANUAL_JOG_WATCHDOG == 0.25
 
     assert c.CAMERA_SIZE == (640, 480)
     assert c.KNOWN_NAMES == ["Sofinka", "Adamko"]

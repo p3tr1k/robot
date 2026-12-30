@@ -64,6 +64,20 @@ _grip_token = 0
 _cam_token = 0
 _release_token = 0
 
+CAMERA_JOG_ACTIONS = frozenset({"cam_left", "cam_right", "cam_up", "cam_down"})
+_jog_action = None
+_jog_deadline = 0.0
+_jog_next_step_at = 0.0
+_jog_token = 0
+_jog_wake = threading.Event()
+_jog_thread = None
+
+
+def is_manual_moving() -> bool:
+    """Vráti True, ak práve beží manuálna jog slučka ramena alebo kamery."""
+    with _kit_lock:
+        return _jog_action is not None
+
 
 def clamp_angle(channel, angle):
     """Oreže uhol podľa per-kanálového limitu v config.SERVO_LIMITS aj globálneho SAFE_MIN/MAX."""
@@ -90,14 +104,16 @@ def move_servo(channel, angle):
         _set_servo_locked(channel, angle)
 
 
-def move_shoulder(angle) -> bool:
+def _move_shoulder_with_guard(angle, expected_jog_token=None) -> bool:
     """
     Ovláda obe ramenové servá naraz (jedno invertovane) pod jedným zámkom.
     Pri pohybe ramena dozadu cez zónu predného displeja najprv nadvihne zápästie (WRIST).
-    Vráti True, ak bol pohyb ramena zapísaný; False pri chýbajúcom kite alebo prerušení cez release_servos().
+    Vráti True, ak bol pohyb ramena zapísaný; False pri chýbajúcom kite, release_servos() alebo zrušení jogu.
     """
     with _kit_lock:
         if not kit:
+            return False
+        if expected_jog_token is not None and (_jog_token != expected_jog_token or _jog_action is None):
             return False
         curr_s = current_angles.get(SHOULDER_A, default_angles[SHOULDER_A])
         curr_w = current_angles.get(WRIST_CHANNEL, default_angles[WRIST_CHANNEL])
@@ -117,6 +133,8 @@ def move_shoulder(angle) -> bool:
             with _kit_lock:
                 if not kit or _release_token != token:
                     return False
+                if expected_jog_token is not None and (_jog_token != expected_jog_token or _jog_action is None):
+                    return False
                 w = current_angles.get(WRIST_CHANNEL, default_angles[WRIST_CHANNEL])
                 if w <= target_w:
                     break
@@ -128,9 +146,20 @@ def move_shoulder(angle) -> bool:
     with _kit_lock:
         if not kit or _release_token != token:
             return False
+        if expected_jog_token is not None and (_jog_token != expected_jog_token or _jog_action is None):
+            return False
         _set_servo_locked(SHOULDER_A, safe_a)
         _set_servo_locked(SHOULDER_B, 180 - safe_a)
         return True
+
+
+def move_shoulder(angle) -> bool:
+    """
+    Ovláda obe ramenové servá naraz (jedno invertovane) pod jedným zámkom.
+    Pri pohybe ramena dozadu cez zónu predného displeja najprv nadvihne zápästie (WRIST).
+    Vráti True, ak bol pohyb ramena zapísaný; False pri chýbajúcom kite alebo prerušení cez release_servos().
+    """
+    return _move_shoulder_with_guard(angle, expected_jog_token=None)
 
 
 def initialize_arm():
@@ -161,6 +190,7 @@ def release_servos():
     global _release_token
     with _kit_lock:
         _release_token += 1
+        stop_manual_move(_schedule_cam_release=False)
         _cancel_timers()
         if not kit:
             _active_channels.clear()
@@ -191,6 +221,7 @@ def release_servos():
 def release_servos_if_active():
     """Zruší časovače a uvoľní servá iba ak je aktívny nejaký PWM kanál."""
     with _kit_lock:
+        stop_manual_move(_schedule_cam_release=False)
         _cancel_timers()
         if not kit or not _active_channels:
             return False
@@ -198,62 +229,164 @@ def release_servos_if_active():
         return True
 
 
+def _perform_jog_step(action, token, advance_schedule=True) -> bool:
+    """Vykoná jeden 1° krok manuálneho jog pohybu."""
+    global _jog_next_step_at
+    step = config.MANUAL_STEP
+
+    if action in ("arm_up", "arm_down"):
+        sign = -1 if action == "arm_up" else 1
+        with _kit_lock:
+            if not kit or _jog_action != action or _jog_token != token:
+                return False
+            curr_s = current_angles.get(SHOULDER_A, default_angles[SHOULDER_A])
+        if not _move_shoulder_with_guard(curr_s + sign * step, expected_jog_token=token):
+            return False
+        with _kit_lock:
+            if not kit or _jog_action != action or _jog_token != token:
+                return False
+            curr_e = current_angles.get(ELBOW_CHANNEL, default_angles[ELBOW_CHANNEL])
+            _set_servo_locked(ELBOW_CHANNEL, curr_e - sign * step)
+            if advance_schedule:
+                _jog_next_step_at = time.monotonic() + config.MANUAL_STEP_DELAY
+            return True
+
+    single_map = {
+        "rotate_left": (ROTATE_CHANNEL, -step),
+        "rotate_right": (ROTATE_CHANNEL, step),
+        "elbow_up": (ELBOW_CHANNEL, -step),
+        "elbow_down": (ELBOW_CHANNEL, step),
+        "wrist_up": (WRIST_CHANNEL, -step),
+        "wrist_down": (WRIST_CHANNEL, step),
+        "cam_left": (PAN_CHANNEL, step),
+        "cam_right": (PAN_CHANNEL, -step),
+        "cam_up": (TILT_CHANNEL, -step),
+        "cam_down": (TILT_CHANNEL, step),
+    }
+    entry = single_map.get(action)
+    if entry is None:
+        return False
+    channel, delta = entry
+
+    with _kit_lock:
+        if not kit or _jog_action != action or _jog_token != token:
+            return False
+        curr = current_angles.get(channel, default_angles[channel])
+        _set_servo_locked(channel, curr + delta)
+        if action in CAMERA_JOG_ACTIONS:
+            schedule_camera_release()
+        if advance_schedule:
+            _jog_next_step_at = time.monotonic() + config.MANUAL_STEP_DELAY
+        return True
+
+
+def _jog_worker():
+    """Pozadová slučka pre plynulé 1° krokovanie manuálneho pohybu s watchdogom."""
+    global _jog_action, _jog_thread
+    while True:
+        with _kit_lock:
+            if _jog_action is None or not kit or is_parking():
+                _jog_action = None
+                _jog_thread = None
+                return
+            now = time.monotonic()
+            if now >= _jog_deadline:
+                was_cam = _jog_action in CAMERA_JOG_ACTIONS
+                _jog_action = None
+                _jog_thread = None
+                if was_cam:
+                    schedule_camera_release()
+                return
+            action = _jog_action
+            token = _jog_token
+            wait_for = min(_jog_next_step_at - now, _jog_deadline - now)
+            _jog_wake.clear()
+        if wait_for > 0:
+            _jog_wake.wait(wait_for)
+            continue
+        _perform_jog_step(action, token, advance_schedule=True)
+
+
+def _start_or_refresh_jog(action):
+    """Spustí nový manuálny jog pohyb (1. krok synchrónne) alebo predĺži jeho watchdog heartbeat."""
+    global _jog_action, _jog_deadline, _jog_next_step_at, _jog_token, _jog_thread
+    with _kit_lock:
+        if not kit or is_parking():
+            return
+        now = time.monotonic()
+        # Heartbeat cesta: rovnaká akcia už beží, iba predĺžime watchdog.
+        if _jog_action == action and _jog_thread is not None and now < _jog_deadline:
+            _jog_deadline = now + config.MANUAL_JOG_WATCHDOG
+            _jog_wake.set()
+            return
+        # Nový stisk / zmena smeru
+        if _jog_action in CAMERA_JOG_ACTIONS and action not in CAMERA_JOG_ACTIONS:
+            schedule_camera_release()
+        _jog_token += 1
+        token = _jog_token
+        _jog_action = action
+        _jog_deadline = now + config.MANUAL_JOG_WATCHDOG
+        _jog_next_step_at = now + config.MANUAL_STEP_DELAY
+
+    # 1. krok synchrónne (zaručí 1° pohyb aj pri krátkom ťuknutí)
+    _perform_jog_step(action, token, advance_schedule=False)
+
+    with _kit_lock:
+        if kit is not None and _jog_action == action and _jog_token == token:
+            after = time.monotonic()
+            _jog_next_step_at = after + config.MANUAL_STEP_DELAY
+            _jog_deadline = max(_jog_deadline, after + config.MANUAL_JOG_WATCHDOG)
+            if _jog_thread is None:
+                _jog_thread = threading.Thread(target=_jog_worker, daemon=True, name="arm-manual-jog")
+                _jog_thread.start()
+            _jog_wake.set()
+
+
+def stop_manual_move(wait=False, _schedule_cam_release=True):
+    """Okamžite zastaví manuálnu jog slučku bez uvoľnenia PWM (okrem auto-release kamery)."""
+    global _jog_action, _jog_token
+    with _kit_lock:
+        was_action = _jog_action
+        _jog_action = None
+        _jog_token += 1
+        thread = _jog_thread
+        _jog_wake.set()
+        if _schedule_cam_release and was_action in CAMERA_JOG_ACTIONS and kit is not None:
+            schedule_camera_release()
+    if wait and thread is not None and thread is not threading.current_thread():
+        thread.join(timeout=0.5)
+
+
 def rotate_left():
-    curr = current_angles.get(ROTATE_CHANNEL, default_angles[ROTATE_CHANNEL])
-    safe_angle = max(ROTATE_SAFE_MIN, curr - STEP)
-    move_servo(ROTATE_CHANNEL, safe_angle)
+    _start_or_refresh_jog("rotate_left")
 
 
 def rotate_right():
-    curr = current_angles.get(ROTATE_CHANNEL, default_angles[ROTATE_CHANNEL])
-    safe_angle = min(ROTATE_SAFE_MAX, curr + STEP)
-    move_servo(ROTATE_CHANNEL, safe_angle)
+    _start_or_refresh_jog("rotate_right")
 
 
 def arm_up():
-    curr_shoulder = current_angles.get(SHOULDER_A, default_angles[SHOULDER_A])
-    if not move_shoulder(curr_shoulder - STEP):  # Po výmene serv ide uhol pre UP nadol (smerom k 0)
-        return
-
-    # Pridanie pohybu lakťa (inverzne k ramenu pre udržanie roviny)
-    curr_elbow = current_angles.get(ELBOW_CHANNEL, default_angles[ELBOW_CHANNEL])
-    safe_elbow = min(ELBOW_SAFE_MAX, curr_elbow + STEP)
-    move_servo(ELBOW_CHANNEL, safe_elbow)
+    _start_or_refresh_jog("arm_up")
 
 
 def arm_down():
-    curr_shoulder = current_angles.get(SHOULDER_A, default_angles[SHOULDER_A])
-    if not move_shoulder(curr_shoulder + STEP):  # Po výmene serv ide uhol pre DOWN nahor (smerom k 180)
-        return
-
-    # Pridanie pohybu lakťa (inverzne k ramenu pre udržanie roviny)
-    curr_elbow = current_angles.get(ELBOW_CHANNEL, default_angles[ELBOW_CHANNEL])
-    safe_elbow = max(ELBOW_SAFE_MIN, curr_elbow - STEP)
-    move_servo(ELBOW_CHANNEL, safe_elbow)
+    _start_or_refresh_jog("arm_down")
 
 
 def elbow_up():
-    curr = current_angles.get(ELBOW_CHANNEL, default_angles[ELBOW_CHANNEL])
-    safe_angle = max(ELBOW_SAFE_MIN, curr - STEP) # Zamedzenie prejdenia za limit
-    move_servo(ELBOW_CHANNEL, safe_angle)
+    _start_or_refresh_jog("elbow_up")
 
 
 def elbow_down():
-    curr = current_angles.get(ELBOW_CHANNEL, default_angles[ELBOW_CHANNEL])
-    safe_angle = min(ELBOW_SAFE_MAX, curr + STEP) # Zamedzenie prejdenia za limit
-    move_servo(ELBOW_CHANNEL, safe_angle)
+    _start_or_refresh_jog("elbow_down")
 
 
 def wrist_up():
-    curr = current_angles.get(WRIST_CHANNEL, default_angles[WRIST_CHANNEL])
-    safe_angle = max(config.WRIST_SAFE_MIN, curr - STEP)
-    move_servo(WRIST_CHANNEL, safe_angle)
+    _start_or_refresh_jog("wrist_up")
 
 
 def wrist_down():
-    curr = current_angles.get(WRIST_CHANNEL, default_angles[WRIST_CHANNEL])
-    safe_angle = min(config.WRIST_SAFE_MAX, curr + STEP)
-    move_servo(WRIST_CHANNEL, safe_angle)
+    _start_or_refresh_jog("wrist_down")
 
 
 grip_timer = None
@@ -330,32 +463,25 @@ def schedule_camera_release(delay=0.3):
 
 # Proxy funkcie pre kameru (aby sme nemuseli prepisovať app.py)
 def cam_left():
-    curr = current_angles.get(PAN_CHANNEL, default_angles[PAN_CHANNEL])
-    safe_angle = min(PAN_SAFE_MAX, curr + STEP)
-    move_servo(PAN_CHANNEL, safe_angle)
-    schedule_camera_release()
+    _start_or_refresh_jog("cam_left")
 
 
 def cam_right():
-    curr = current_angles.get(PAN_CHANNEL, default_angles[PAN_CHANNEL])
-    safe_angle = max(PAN_SAFE_MIN, curr - STEP)
-    move_servo(PAN_CHANNEL, safe_angle)
-    schedule_camera_release()
+    _start_or_refresh_jog("cam_right")
 
 
 def cam_up():
-    curr = current_angles.get(TILT_CHANNEL, default_angles[TILT_CHANNEL])
-    move_servo(TILT_CHANNEL, curr - STEP)
-    schedule_camera_release()
+    _start_or_refresh_jog("cam_up")
 
 
 def cam_down():
-    curr = current_angles.get(TILT_CHANNEL, default_angles[TILT_CHANNEL])
-    move_servo(TILT_CHANNEL, curr + STEP)
-    schedule_camera_release()
+    _start_or_refresh_jog("cam_down")
 
 
 def cam_center():
+    with _kit_lock:
+        if _jog_action in CAMERA_JOG_ACTIONS:
+            stop_manual_move(_schedule_cam_release=False)
     move_servo(PAN_CHANNEL, default_angles[PAN_CHANNEL])
     move_servo(TILT_CHANNEL, default_angles[TILT_CHANNEL])
     schedule_camera_release()
@@ -456,6 +582,7 @@ def park_arm(_prelocked=False) -> str:
         return "busy"
 
     try:
+        stop_manual_move(wait=True, _schedule_cam_release=False)
         _cancel_timers()
         with _kit_lock:
             has_kit = kit is not None
@@ -534,6 +661,7 @@ def park_arm(_prelocked=False) -> str:
 def cleanup():
     global kit, current_angles
     abort_park()
+    stop_manual_move(wait=True, _schedule_cam_release=False)
     acquired = _park_lock.acquire(timeout=0.5)
     try:
         with _kit_lock:

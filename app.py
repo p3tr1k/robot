@@ -359,8 +359,13 @@ def handle_command(action):
             'cam_center': arm.cam_center,
         }
 
+        if action == 'arm_stop':
+            arm.stop_manual_move()
+            return jsonify({"status": "success"}), 200
+
         if action == 'stop':
             arm.abort_park()
+            arm.stop_manual_move()
             motors.stop()
             return jsonify({"status": "success"}), 200
 

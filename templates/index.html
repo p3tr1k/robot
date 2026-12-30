@@ -448,6 +448,8 @@
         let servoActiveAction = null;
         let servoInFlight = false;
         let servoTimer = null;
+        let servoSeq = 0;
+        let pendingTrailingArmStopSeq = null;
 
         let armParkPromptOpen = false;
         let isParkingArm = false;
@@ -570,6 +572,39 @@
             sendStopCommand();
         }
 
+        async function sendArmStopCommand() {
+            try {
+                const response = await fetch('/command/arm_stop', { method: 'POST' });
+                if (!response.ok) {
+                    const data = await response.json().catch(() => ({}));
+                    showStatus(data.message || `Chyba zastavenia ramena (${response.status})`, 'error');
+                }
+                return response;
+            } catch (error) {
+                console.error('Arm Stop API Error:', error);
+                showStatus('Chyba spojenia pri zastavení ramena.', 'error');
+                return null;
+            }
+        }
+
+        function requestServoStop() {
+            stopServoTimer();
+            servoActiveAction = null;
+            servoSeq += 1;
+            const stopSeq = servoSeq;
+
+            if (!servoInFlight) {
+                pendingTrailingArmStopSeq = null;
+                sendArmStopCommand();
+                return;
+            }
+
+            // Ak práve letí servo request, pošleme okamžitý arm_stop a pri dobehnutí
+            // (pokiaľ neskončil 409) pošleme poistný arm_stop.
+            pendingTrailingArmStopSeq = stopSeq;
+            sendArmStopCommand();
+        }
+
         function emergencyStop() {
             clearCategoryPointersAndVisuals('drive');
             requestDriveStop();
@@ -584,6 +619,7 @@
                     clearCategoryPointersAndVisuals('drive');
                 } else if (category === 'servo') {
                     stopServoLoop();
+                    pendingTrailingArmStopSeq = null;
                     clearCategoryPointersAndVisuals('servo');
                 }
                 console.error('API Error:', error);
@@ -601,6 +637,7 @@
                     clearCategoryPointersAndVisuals('drive');
                 } else if (category === 'servo') {
                     stopServoLoop();
+                    pendingTrailingArmStopSeq = null;
                     clearCategoryPointersAndVisuals('servo');
                 }
 
@@ -719,11 +756,18 @@
             if (!servoActiveAction || servoInFlight) return;
             const action = servoActiveAction;
             servoInFlight = true;
+            let got409 = false;
             try {
-                await executeCommand(action, 'servo');
+                const result = await executeCommand(action, 'servo');
+                got409 = result.status409;
             } finally {
                 servoInFlight = false;
-                if (servoActiveAction) {
+                if (got409) {
+                    pendingTrailingArmStopSeq = null;
+                } else if (pendingTrailingArmStopSeq !== null && pendingTrailingArmStopSeq === servoSeq && !servoActiveAction) {
+                    pendingTrailingArmStopSeq = null;
+                    sendArmStopCommand();
+                } else if (servoActiveAction) {
                     scheduleServoLoop(false);
                 }
             }
@@ -761,7 +805,11 @@
                 }
                 scheduleDriveLoop(true);
             } else if (category === 'servo') {
-                servoActiveAction = action;
+                if (servoActiveAction !== action) {
+                    servoSeq += 1;
+                    servoActiveAction = action;
+                    pendingTrailingArmStopSeq = null;
+                }
                 scheduleServoLoop(true);
             } else if (category === 'single') {
                 sendSingleAction(action);
@@ -792,10 +840,14 @@
             } else if (entry.category === 'servo') {
                 const nextServo = getLatestActiveAction('servo');
                 if (nextServo) {
-                    servoActiveAction = nextServo;
+                    if (servoActiveAction !== nextServo) {
+                        servoSeq += 1;
+                        servoActiveAction = nextServo;
+                        pendingTrailingArmStopSeq = null;
+                    }
                     scheduleServoLoop(true);
                 } else {
-                    stopServoLoop();
+                    requestServoStop();
                 }
             }
             // Pre 'single' nikdy neposielame /command/stop
@@ -808,6 +860,12 @@
                 pendingTrailingStopSeq !== null ||
                 hasActiveCategory('drive')
             );
+            const shouldStopServo = Boolean(
+                servoActiveAction ||
+                servoInFlight ||
+                pendingTrailingArmStopSeq !== null ||
+                hasActiveCategory('servo')
+            );
 
             activePointers.clear();
             document.querySelectorAll('.action-btn.active').forEach(el => el.classList.remove('active'));
@@ -816,6 +874,9 @@
 
             if (shouldStopDrive) {
                 requestDriveStop();
+            }
+            if (shouldStopServo) {
+                requestServoStop();
             }
         }
 
@@ -861,6 +922,8 @@
             document.querySelectorAll('.action-btn.active').forEach(el => el.classList.remove('active'));
             stopDriveTimer();
             stopServoLoop();
+            pendingTrailingStopSeq = null;
+            pendingTrailingArmStopSeq = null;
             if (shouldStopDrive) {
                 requestDriveStop();
             }
@@ -898,6 +961,8 @@
 
         // Samostatná funkcia pre uvoľnenie serv (vždy klikateľná aj počas parkArm)
         function releaseServos() {
+            stopServoLoop();
+            pendingTrailingArmStopSeq = null;
             const btn = document.getElementById('releaseBtn');
             if (releaseBtnResetTimer !== null) {
                 clearTimeout(releaseBtnResetTimer);

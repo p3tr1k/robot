@@ -103,6 +103,8 @@ def test_index_html_step5_structure_and_contracts(mock_rpi_hardware):
     assert "response.status === 409" in html
     assert "parkArm()" in html
     assert "alert(" not in html
+    assert "/command/arm_stop" in html
+    assert "requestServoStop" in html
 
     # Staré touch/mouse listenery nesmú ostať
     for legacy_event in ("'mousedown'", "'mouseup'", "'mouseleave'", "'touchstart'", "'touchend'", "'touchcancel'"):
@@ -139,6 +141,17 @@ def test_flask_command_contracts_for_ui(mock_rpi_hardware, monkeypatch):
     resp = client.post("/command/forward", json={"speed": 80})
     assert resp.status_code == 409
     assert resp.get_json()["status"] == "busy"
+
+    # 200 /command/arm_stop (nezastavuje motory ani neuvoľňuje servá)
+    arm_stop_called = []
+    motor_stop_called = []
+    monkeypatch.setattr(arm, "stop_manual_move", lambda *a, **kw: arm_stop_called.append(True))
+    monkeypatch.setattr(motors, "stop", lambda: motor_stop_called.append(True))
+    resp = client.post("/command/arm_stop")
+    assert resp.status_code == 200
+    assert resp.get_json()["status"] == "success"
+    assert len(arm_stop_called) == 1
+    assert motor_stop_called == []
 
     # 200 aborted pri park_arm
     monkeypatch.setattr(arm, "try_begin_park", lambda: True)
@@ -378,7 +391,7 @@ function createEnv(fetchImpl) {
 }
 
 async function runTests() {
-  // 1) Oddelenie ramena/kamery od jazdy: 100 ms opakovanie, 0x /command/stop pri pustení
+  // 1) Oddelenie ramena/kamery od jazdy: 100 ms opakovanie, arm_stop pri pustení, 0x /command/stop
   {
     const calls = [];
     const env = createEnv(async (url) => {
@@ -394,8 +407,10 @@ async function runTests() {
     await env.advanceBy(150);
 
     const armCalls = calls.filter(u => u === '/command/arm_up').length;
+    const armStopCalls = calls.filter(u => u === '/command/arm_stop').length;
     const stopCalls = calls.filter(u => u === '/command/stop').length;
     assert.equal(armCalls, 3, `arm_up expected 3 calls (0, 100, 200ms), got ${armCalls}`);
+    assert.equal(armStopCalls, 1, 'releasing arm_up must send /command/arm_stop');
     assert.equal(stopCalls, 0, 'releasing arm_up must never send /command/stop');
 
     env.btnByAction.cam_left.dispatchEvent(env.pointerEvent('pointerdown', 2));
@@ -403,6 +418,7 @@ async function runTests() {
     env.btnByAction.cam_left.dispatchEvent(env.pointerEvent('pointerup', 2));
     await env.advanceBy(150);
     assert.equal(calls.filter(u => u === '/command/cam_left').length, 3);
+    assert.equal(calls.filter(u => u === '/command/arm_stop').length, 2, 'releasing cam_left must send /command/arm_stop');
     assert.equal(calls.filter(u => u === '/command/stop').length, 0);
   }
 
@@ -423,18 +439,20 @@ async function runTests() {
     assert.ok(calls.includes('/command/cam_left'));
     assert.ok(calls.includes('/command/forward'));
 
-    // Pustenie cam_left nesmie zastaviť jazdu
+    // Pustenie cam_left pošle iba arm_stop a nesmie zastaviť jazdu
     env.btnByAction.cam_left.dispatchEvent(env.pointerEvent('pointerup', 10));
     await env.advanceBy(120);
+    assert.equal(calls.filter(u => u === '/command/arm_stop').length, 1);
     assert.equal(calls.filter(u => u === '/command/stop').length, 0);
 
-    // Pustenie forward pošle práve jeden stop
+    // Pustenie forward pošle práve jeden stop (a žiaden ďalší arm_stop)
     env.btnByAction.forward.dispatchEvent(env.pointerEvent('pointerup', 11));
     await env.flushMicrotasks();
     assert.equal(calls.filter(u => u === '/command/stop').length, 1);
+    assert.equal(calls.filter(u => u === '/command/arm_stop').length, 1);
   }
 
-  // 3) Jednorazové akcie (cam_center, grip_open, grip_close): podržanie 500 ms -> 1 request, 0 stop
+  // 3) Jednorazové akcie (cam_center, grip_open, grip_close): podržanie 500 ms -> 1 request, 0 stop, 0 arm_stop
   {
     for (const action of ['cam_center', 'grip_open', 'grip_close']) {
       const calls = [];
@@ -452,6 +470,7 @@ async function runTests() {
 
       assert.equal(calls.filter(u => u === `/command/${action}`).length, 1, `${action} must fire once`);
       assert.equal(calls.filter(u => u === '/command/stop').length, 0, `${action} must not send stop`);
+      assert.equal(calls.filter(u => u === '/command/arm_stop').length, 0, `${action} must not send arm_stop`);
     }
   }
 
@@ -488,7 +507,36 @@ async function runTests() {
     assert.equal(events.filter(e => e === '/command/stop').length, before + 1);
   }
 
-  // 5) Strata fokusu počas jazdy pošle stop; v kľude nie
+  // 4b) Garantované poradie arm_stop po letiacom arm_up
+  {
+    const events = [];
+    let resolveArmUp;
+    const env = createEnv(async (url) => {
+      if (url === '/distance') return makeFakeResponse(200, { distance_cm: 60 });
+      events.push(url);
+      if (url === '/command/arm_up') {
+        return new Promise(r => { resolveArmUp = () => r(makeFakeResponse(200, { status: 'success' })); });
+      }
+      return makeFakeResponse(200, { status: 'success' });
+    });
+    await env.flushMicrotasks();
+
+    env.btnByAction.arm_up.dispatchEvent(env.pointerEvent('pointerdown', 31));
+    await env.flushMicrotasks();
+    // arm_up letí; pustíme ho
+    env.btnByAction.arm_up.dispatchEvent(env.pointerEvent('pointerup', 31));
+    await env.flushMicrotasks();
+    assert.equal(events.filter(e => e === '/command/arm_stop').length, 1, 'immediate arm_stop while arm_up in flight');
+    assert.equal(events.filter(e => e === '/command/stop').length, 0);
+
+    // teraz dobehne arm_up 200 -> musí nasledovať poistný trailing arm_stop
+    resolveArmUp();
+    await env.flushMicrotasks();
+    assert.equal(events.filter(e => e === '/command/arm_stop').length, 2, 'trailing arm_stop after in-flight arm_up');
+    assert.equal(events.filter(e => e === '/command/stop').length, 0);
+  }
+
+  // 5) Strata fokusu počas jazdy pošle stop; počas ramena pošle arm_stop; v kľude nič
   {
     const calls = [];
     const env = createEnv(async (url) => {
@@ -498,13 +546,14 @@ async function runTests() {
     });
     await env.flushMicrotasks();
 
-    // v kľude žiadny stop
+    // v kľude žiadny stop ani arm_stop
     env.window.dispatchEvent({ type: 'blur' });
     env.window.dispatchEvent({ type: 'pagehide' });
     env.document.hidden = true;
     env.document.dispatchEvent({ type: 'visibilitychange' });
     await env.flushMicrotasks();
     assert.equal(calls.filter(u => u === '/command/stop').length, 0);
+    assert.equal(calls.filter(u => u === '/command/arm_stop').length, 0);
 
     // počas jazdy každý z eventov pošle stop
     for (const trigger of [
@@ -520,6 +569,23 @@ async function runTests() {
       assert.ok(calls.filter(u => u === '/command/stop').length > before);
       env.document.hidden = false;
     }
+
+    // počas ramena (arm_up) každý z eventov pošle arm_stop (bez /command/stop)
+    const stopBeforeServo = calls.filter(u => u === '/command/stop').length;
+    for (const trigger of [
+      () => env.window.dispatchEvent({ type: 'blur' }),
+      () => env.window.dispatchEvent({ type: 'pagehide' }),
+      () => { env.document.hidden = true; env.document.dispatchEvent({ type: 'visibilitychange' }); },
+    ]) {
+      const before = calls.filter(u => u === '/command/arm_stop').length;
+      env.btnByAction.arm_up.dispatchEvent(env.pointerEvent('pointerdown', 41));
+      await env.flushMicrotasks();
+      trigger();
+      await env.flushMicrotasks();
+      assert.ok(calls.filter(u => u === '/command/arm_stop').length > before);
+      env.document.hidden = false;
+    }
+    assert.equal(calls.filter(u => u === '/command/stop').length, stopBeforeServo);
   }
 
   // 6) Dvojklik guard na parkArm() + HTTP 500 -> '❌' + releaseBtn/stopBtn odomknuté

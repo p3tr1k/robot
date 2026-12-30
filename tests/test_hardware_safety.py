@@ -104,21 +104,25 @@ def test_per_channel_limits_and_shoulder_mirroring(mock_rpi_hardware, monkeypatc
         assert arm.current_angles[config.SHOULDER_A] == 10
         assert arm.current_angles[config.SHOULDER_B] == 170
 
-        # cam_up / cam_down s fallbackom 130° a orezaním 50..140°
+        # cam_up / cam_down s fallbackom 130° a orezaním 50..140° (MANUAL_STEP = 1°)
         arm.current_angles.pop(config.TILT_CHANNEL, None)
         arm.cam_up()
-        assert arm.current_angles[config.TILT_CHANNEL] == 128
+        arm.stop_manual_move(wait=True)
+        assert arm.current_angles[config.TILT_CHANNEL] == 129
 
         arm.current_angles.pop(config.TILT_CHANNEL, None)
         arm.cam_down()
-        assert arm.current_angles[config.TILT_CHANNEL] == 132
+        arm.stop_manual_move(wait=True)
+        assert arm.current_angles[config.TILT_CHANNEL] == 131
 
         arm.current_angles[config.TILT_CHANNEL] = 50
         arm.cam_up()
+        arm.stop_manual_move(wait=True)
         assert arm.current_angles[config.TILT_CHANNEL] == 50
 
         arm.current_angles[config.TILT_CHANNEL] = 140
         arm.cam_down()
+        arm.stop_manual_move(wait=True)
         assert arm.current_angles[config.TILT_CHANNEL] == 140
 
         # Gravitačný odhad v release_servos() pre naklonenie dopredu -> SHOULDER_SAFE_MAX (130°)
@@ -367,10 +371,13 @@ def test_drive_blocked_when_arm_not_parked_and_allowed_when_parked(mock_rpi_hard
         client.post("/command/stop")
 
         # Vychýlenie ramena mimo tolerancie parkovacej zóny -> jazda zablokovaná
-        for action, steps in (("arm_down", 3), ("elbow_up", 3), ("rotate_left", 2)):
+        for action, steps in (("arm_down", 6), ("elbow_up", 6), ("rotate_left", 4)):
+            arm.stop_manual_move(wait=True)
             arm.current_angles = arm.default_angles.copy()
             for _ in range(steps):
                 client.post(f"/command/{action}")
+                client.post("/command/arm_stop")
+            arm.stop_manual_move(wait=True)
             assert arm.is_parked() is False, f"{action} × {steps} mal opustiť zaparkovanú zónu"
             assert arm._active_channels
 
@@ -541,13 +548,14 @@ def test_motors_soft_start_is_interruptible_by_stop(mock_rpi_hardware):
 # ------------------------------------------------------------------ ochrana displeja pred WRIST
 
 
-@pytest.mark.parametrize("start_shoulder,expected_shoulder", [(126, 124), (110, 108)])
+@pytest.mark.parametrize("start_shoulder,expected_shoulder", [(126, 125), (110, 109)])
 def test_arm_up_lifts_wrist_before_shoulder_in_display_zone(
     mock_rpi_hardware, monkeypatch, start_shoulder, expected_shoulder
 ):
     config, arm, motors, _app, fake_kit, _pins = _setup_arm_and_motors(mock_rpi_hardware, monkeypatch)
     monkeypatch.setattr(config, "WRIST_GUARD_STEP_DELAY", 0.0)
     try:
+        arm.stop_manual_move(wait=True)
         arm.current_angles[config.SHOULDER_A] = start_shoulder
         arm.current_angles[config.SHOULDER_B] = 180 - start_shoulder
         arm.current_angles[config.ELBOW_CHANNEL] = 100
@@ -555,6 +563,7 @@ def test_arm_up_lifts_wrist_before_shoulder_in_display_zone(
         fake_kit.log.clear()
 
         arm.arm_up()
+        arm.stop_manual_move(wait=True)
 
         wrist_indices = [i for i, (ch, _val) in enumerate(fake_kit.log) if ch == config.WRIST_CHANNEL]
         wrist_values = [val for ch, val in fake_kit.log if ch == config.WRIST_CHANNEL]
@@ -570,7 +579,7 @@ def test_arm_up_lifts_wrist_before_shoulder_in_display_zone(
         assert arm.current_angles[config.WRIST_CHANNEL] == config.WRIST_DISPLAY_SAFE_MAX
         assert arm.current_angles[config.SHOULDER_A] == expected_shoulder
         assert arm.current_angles[config.SHOULDER_B] == 180 - expected_shoulder
-        assert arm.current_angles[config.ELBOW_CHANNEL] == 102
+        assert arm.current_angles[config.ELBOW_CHANNEL] == 101
     finally:
         arm.cleanup()
         motors.cleanup()
@@ -582,16 +591,18 @@ def test_arm_up_outside_display_zone_leaves_wrist_unchanged(
 ):
     config, arm, motors, _app, fake_kit, _pins = _setup_arm_and_motors(mock_rpi_hardware, monkeypatch)
     try:
+        arm.stop_manual_move(wait=True)
         arm.current_angles[config.SHOULDER_A] = start_shoulder
         arm.current_angles[config.SHOULDER_B] = 180 - start_shoulder
         arm.current_angles[config.WRIST_CHANNEL] = 120
         fake_kit.log.clear()
 
         arm.arm_up()
+        arm.stop_manual_move(wait=True)
 
         assert not any(ch == config.WRIST_CHANNEL for ch, _val in fake_kit.log)
         assert arm.current_angles[config.WRIST_CHANNEL] == 120
-        assert arm.current_angles[config.SHOULDER_A] == start_shoulder - config.STEP
+        assert arm.current_angles[config.SHOULDER_A] == start_shoulder - config.MANUAL_STEP
     finally:
         arm.cleanup()
         motors.cleanup()
@@ -601,16 +612,18 @@ def test_arm_down_and_safe_wrist_do_not_adjust_wrist(mock_rpi_hardware, monkeypa
     config, arm, motors, _app, fake_kit, _pins = _setup_arm_and_motors(mock_rpi_hardware, monkeypatch)
     try:
         # Pohyb dopredu (arm_down) so sklopeným WRIST -> bez zmeny
+        arm.stop_manual_move(wait=True)
         arm.current_angles[config.SHOULDER_A] = 110
         arm.current_angles[config.SHOULDER_B] = 70
         arm.current_angles[config.WRIST_CHANNEL] = 100
         fake_kit.log.clear()
 
         arm.arm_down()
+        arm.stop_manual_move(wait=True)
 
         assert not any(ch == config.WRIST_CHANNEL for ch, _val in fake_kit.log)
         assert arm.current_angles[config.WRIST_CHANNEL] == 100
-        assert arm.current_angles[config.SHOULDER_A] == 112
+        assert arm.current_angles[config.SHOULDER_A] == 111
 
         # WRIST už bezpečne hore (30° <= 40°) -> arm_up ho neznižuje
         arm.current_angles[config.SHOULDER_A] = 110
@@ -619,10 +632,11 @@ def test_arm_down_and_safe_wrist_do_not_adjust_wrist(mock_rpi_hardware, monkeypa
         fake_kit.log.clear()
 
         arm.arm_up()
+        arm.stop_manual_move(wait=True)
 
         assert not any(ch == config.WRIST_CHANNEL for ch, _val in fake_kit.log)
         assert arm.current_angles[config.WRIST_CHANNEL] == 30
-        assert arm.current_angles[config.SHOULDER_A] == 108
+        assert arm.current_angles[config.SHOULDER_A] == 109
     finally:
         arm.cleanup()
         motors.cleanup()
@@ -685,6 +699,199 @@ def test_arm_up_skips_elbow_when_move_shoulder_aborts_on_release(mock_rpi_hardwa
         )
         assert arm.current_angles[config.ELBOW_CHANNEL] == 100
         assert all(s.angle is None for s in fake_kit.servo)
+    finally:
+        arm.cleanup()
+        motors.cleanup()
+
+
+# ------------------------------------------------------------------ plynulý jog (Krok 5.1)
+
+
+def test_manual_jog_smooth_stepping_heartbeat_and_arm_stop(mock_rpi_hardware, monkeypatch):
+    config, arm, motors, app, fake_kit, _pins = _setup_arm_and_motors(mock_rpi_hardware, monkeypatch)
+    real_wait = threading.Event().wait
+    monkeypatch.setattr(config, "MANUAL_STEP", 1)
+    monkeypatch.setattr(config, "MANUAL_STEP_DELAY", 0.015)
+    monkeypatch.setattr(config, "MANUAL_JOG_WATCHDOG", 0.12)
+    stop_calls = []
+    monkeypatch.setattr(motors, "stop", lambda: stop_calls.append(True))
+
+    client = app.create_app().test_client()
+    try:
+        arm.current_angles[config.WRIST_CHANNEL] = 100
+        fake_kit.log.clear()
+
+        assert client.post("/command/wrist_up").status_code == 200
+        assert arm.is_manual_moving() is True
+
+        # Heartbeat predĺži pohyb cez pôvodný watchdog (0.12 s)
+        real_wait(0.06)
+        assert client.post("/command/wrist_up").status_code == 200
+        real_wait(0.08)
+        assert arm.is_manual_moving() is True
+
+        # Okamžité zastavenie cez /command/arm_stop bez motors.stop() a bez uvoľnenia PWM
+        stop_calls.clear()
+        resp = client.post("/command/arm_stop")
+        assert resp.status_code == 200
+        assert resp.get_json()["status"] == "success"
+        assert arm.is_manual_moving() is False
+        assert stop_calls == []
+        assert fake_kit.servo[config.WRIST_CHANNEL].angle is not None
+
+        angle_at_stop = arm.current_angles[config.WRIST_CHANNEL]
+        wrist_vals = [val for ch, val in fake_kit.log if ch == config.WRIST_CHANNEL and val is not None]
+        assert len(wrist_vals) >= 4
+        assert wrist_vals == list(range(99, 99 - len(wrist_vals), -1))
+
+        # Po arm_stop sa uhol ďalej nemení
+        real_wait(0.06)
+        assert arm.current_angles[config.WRIST_CHANNEL] == angle_at_stop
+    finally:
+        arm.cleanup()
+        motors.cleanup()
+
+
+def test_manual_jog_short_tap_executes_at_least_one_step(mock_rpi_hardware, monkeypatch):
+    config, arm, motors, app, fake_kit, _pins = _setup_arm_and_motors(mock_rpi_hardware, monkeypatch)
+    monkeypatch.setattr(config, "MANUAL_STEP", 1)
+    monkeypatch.setattr(config, "MANUAL_STEP_DELAY", 0.05)
+    monkeypatch.setattr(config, "MANUAL_JOG_WATCHDOG", 0.25)
+
+    client = app.create_app().test_client()
+    try:
+        arm.current_angles[config.WRIST_CHANNEL] = 80
+        fake_kit.log.clear()
+
+        assert client.post("/command/wrist_up").status_code == 200
+        assert client.post("/command/arm_stop").status_code == 200
+        arm.stop_manual_move(wait=True)
+
+        assert arm.is_manual_moving() is False
+        assert arm.current_angles[config.WRIST_CHANNEL] == 79
+    finally:
+        arm.cleanup()
+        motors.cleanup()
+
+
+def test_manual_jog_watchdog_stops_and_releases_camera(mock_rpi_hardware, monkeypatch):
+    config, arm, motors, app, fake_kit, _pins = _setup_arm_and_motors(mock_rpi_hardware, monkeypatch)
+    real_wait = threading.Event().wait
+    monkeypatch.setattr(config, "MANUAL_STEP", 1)
+    monkeypatch.setattr(config, "MANUAL_STEP_DELAY", 0.015)
+    monkeypatch.setattr(config, "MANUAL_JOG_WATCHDOG", 0.06)
+
+    client = app.create_app().test_client()
+    try:
+        arm.current_angles[config.PAN_CHANNEL] = 100
+        fake_kit.log.clear()
+
+        assert client.post("/command/cam_left").status_code == 200
+        assert arm.is_manual_moving() is True
+
+        deadline = time.monotonic() + 1.0
+        while arm.is_manual_moving() and time.monotonic() < deadline:
+            real_wait(0.01)
+
+        assert arm.is_manual_moving() is False
+        assert arm.cam_timer is not None
+        assert arm.cam_timer.daemon is True
+        angle_after_watchdog = arm.current_angles[config.PAN_CHANNEL]
+        assert angle_after_watchdog > 100
+
+        # Po vypršaní watchdogu sa kamera ďalej nehýbe
+        real_wait(0.05)
+        assert arm.current_angles[config.PAN_CHANNEL] == angle_after_watchdog
+
+        # Simulácia vypršania cam_timer
+        arm._auto_release_camera(arm._cam_token)
+        assert fake_kit.servo[config.PAN_CHANNEL].angle is None
+        assert fake_kit.servo[config.TILT_CHANNEL].angle is None
+    finally:
+        arm.cleanup()
+        motors.cleanup()
+
+
+def test_manual_jog_respects_limits_and_wrist_guard(mock_rpi_hardware, monkeypatch):
+    config, arm, motors, app, fake_kit, _pins = _setup_arm_and_motors(mock_rpi_hardware, monkeypatch)
+    real_wait = threading.Event().wait
+    monkeypatch.setattr(config, "MANUAL_STEP", 1)
+    monkeypatch.setattr(config, "MANUAL_STEP_DELAY", 0.01)
+    monkeypatch.setattr(config, "MANUAL_JOG_WATCHDOG", 0.15)
+    monkeypatch.setattr(config, "WRIST_GUARD_STEP_DELAY", 0.0)
+
+    client = app.create_app().test_client()
+    try:
+        # 1) WRIST guard počas background jogu: SHOULDER_A = 127°, WRIST = 80° -> na 125° musí byť WRIST už 40°
+        arm.current_angles[config.SHOULDER_A] = 127
+        arm.current_angles[config.SHOULDER_B] = 53
+        arm.current_angles[config.ELBOW_CHANNEL] = 100
+        arm.current_angles[config.WRIST_CHANNEL] = 80
+        fake_kit.log.clear()
+
+        assert client.post("/command/arm_up").status_code == 200
+        deadline = time.monotonic() + 1.0
+        while arm.current_angles[config.SHOULDER_A] > 125 and time.monotonic() < deadline:
+            real_wait(0.005)
+        arm.stop_manual_move(wait=True)
+
+        assert arm.current_angles[config.SHOULDER_A] <= 125
+        first_125_idx = next(
+            i for i, (ch, val) in enumerate(fake_kit.log) if ch == config.SHOULDER_A and val == 125
+        )
+        first_wrist_40_idx = next(
+            i for i, (ch, val) in enumerate(fake_kit.log) if ch == config.WRIST_CHANNEL and val == 40
+        )
+        assert first_wrist_40_idx < first_125_idx
+        assert arm.current_angles[config.WRIST_CHANNEL] == config.WRIST_DISPLAY_SAFE_MAX
+
+        # 2) cam_down pri 138° sa zastaví na 140°
+        arm.current_angles[config.TILT_CHANNEL] = 138
+        fake_kit.log.clear()
+
+        assert client.post("/command/cam_down").status_code == 200
+        real_wait(0.08)
+        arm.stop_manual_move(wait=True)
+
+        assert arm.current_angles[config.TILT_CHANNEL] == 140
+        tilt_vals = [val for ch, val in fake_kit.log if ch == config.TILT_CHANNEL and val is not None]
+        assert max(tilt_vals) == 140
+        assert 141 not in tilt_vals
+    finally:
+        arm.cleanup()
+        motors.cleanup()
+
+
+def test_manual_jog_stops_on_release_park_and_drive(mock_rpi_hardware, monkeypatch):
+    config, arm, motors, app, _fake_kit, _pins = _setup_arm_and_motors(mock_rpi_hardware, monkeypatch)
+    monkeypatch.setattr(motors.time, "sleep", lambda s: None)
+    monkeypatch.setattr(config, "MANUAL_STEP", 1)
+    monkeypatch.setattr(config, "MANUAL_STEP_DELAY", 0.02)
+    monkeypatch.setattr(config, "MANUAL_JOG_WATCHDOG", 0.5)
+    monkeypatch.setattr(config, "PARK_STEP_DELAY", 0.0)
+    monkeypatch.setattr(config, "PARK_FINAL_DELAY", 0.0)
+
+    client = app.create_app().test_client()
+    try:
+        # 1) /release_servos
+        assert client.post("/command/wrist_up").status_code == 200
+        assert arm.is_manual_moving() is True
+        assert client.post("/release_servos").status_code == 200
+        assert arm.is_manual_moving() is False
+
+        # 2) park_arm()
+        assert client.post("/command/wrist_up").status_code == 200
+        assert arm.is_manual_moving() is True
+        assert arm.park_arm() == "completed"
+        assert arm.is_manual_moving() is False
+
+        # 3) štart jazdy (forward)
+        arm.current_angles = arm.default_angles.copy()
+        assert client.post("/command/cam_left").status_code == 200
+        assert arm.is_manual_moving() is True
+        assert client.post("/command/forward").status_code == 200
+        assert arm.is_manual_moving() is False
+        assert motors.is_moving() is True
     finally:
         arm.cleanup()
         motors.cleanup()
