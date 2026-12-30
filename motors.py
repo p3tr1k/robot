@@ -35,6 +35,11 @@ def is_moving() -> bool:
         return _current_dir is not None or _current_speed > 0.0
 
 
+def get_direction() -> str | None:
+    with _motor_lock:
+        return _current_dir
+
+
 def _cancel_watchdog():
     global _watchdog_timer, _watchdog_token
     _watchdog_token += 1
@@ -120,6 +125,8 @@ def _set_drive(direction_name, l1, l2, r3, r4, speed=1.0, soft_start=True):
                 _apply_pins(False, False, False, False, 0.0)
                 return
 
+        _current_dir = direction_name
+
         # Plynulý rozbeh pri štarte z nuly (zmenší prúdovú špičku na batérii)
         if soft_start and _current_speed == 0.0 and target_speed > 0.35:
             for factor in (0.4, 0.7, 1.0):
@@ -170,6 +177,22 @@ def stop():
         for dev in (l_in1, l_in2, r_in3, r_in4):
             if dev is not None:
                 dev.off()
+
+
+def stop_if_forward() -> bool:
+    """Atomicky zastaví motory iba vtedy, ak práve beží jazda vpred (forward)."""
+    global _current_dir, _current_speed
+    with _motor_lock:
+        if _current_dir != "forward":
+            return False
+        _drive_abort.set()
+        _cancel_watchdog()
+        _current_dir = None
+        _current_speed = 0.0
+        for dev in (l_in1, l_in2, r_in3, r_in4):
+            if dev is not None:
+                dev.off()
+        return True
 
 
 def cleanup():

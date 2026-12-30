@@ -266,6 +266,7 @@ def start_hardware():
             _init_camera()
             motors.initialize_motors()
             arm.initialize_arm()
+            ultrasonic.set_obstacle_callback(motors.stop_if_forward)
             ultrasonic.initialize_sensor()
             display.initialize_display()
             speech.start_bt_autoconnect()
@@ -385,6 +386,13 @@ def handle_command(action):
                     return jsonify({"status": "busy", "message": "Prebieha parkovanie ramena."}), 409
                 if not arm.is_parked():
                     return jsonify({"status": "arm_not_parked", "message": "Rameno nie je zaparkované. Najprv ho zaparkuj."}), 409
+                if action == 'forward' and ultrasonic.is_forward_blocked():
+                    motors.stop_if_forward()
+                    return jsonify({
+                        "status": "obstacle_ahead",
+                        "message": "Prekážka pred robotom.",
+                        "distance_cm": ultrasonic.get_distance_cm(),
+                    }), 409
                 arm.release_servos_if_active()
                 if raw_speed is None:
                     drive_commands[action]()

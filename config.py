@@ -55,6 +55,22 @@ def _to_int(name, value):
         raise ValueError(f"Nastavenie {name} musí byť celé číslo, dostal som {value!r}.") from None
 
 
+_DISABLED_OBSTACLE_VALUES = ("0", "0.0", "off", "false", "no", "none", "disabled")
+
+
+def _to_obstacle_stop_cm(name, value):
+    text = str(value).strip().lower() if value is not None else ""
+    if text in _DISABLED_OBSTACLE_VALUES:
+        return 0.0
+    try:
+        distance = float(text)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"Nastavenie {name} musí byť číslo alebo off/false/0, dostal som {value!r}."
+        ) from None
+    return 0.0 if distance <= 0 else distance
+
+
 def _to_path(value):
     path = Path(str(value)).expanduser()
     return path if path.is_absolute() else BASE_DIR / path
@@ -83,6 +99,7 @@ def load_settings(environ=None, env_file=None):
         "piper_model": _to_path(pick("ROBOT_PIPER_MODEL", BASE_DIR / "piper" / "sk_SK-lili-medium.onnx")),
         "models_dir": _to_path(pick("ROBOT_MODELS_DIR", BASE_DIR / "models")),
         "faces_dir": _to_path(pick("ROBOT_FACES_DIR", BASE_DIR / "faces")),
+        "obstacle_stop_cm": _to_obstacle_stop_cm("OBSTACLE_STOP_CM", pick("OBSTACLE_STOP_CM", "18")),
     }
 
 
@@ -100,6 +117,7 @@ HTTP_PORT = _SETTINGS["http_port"]
 PIPER_MODEL = _SETTINGS["piper_model"]
 MODELS_DIR = _SETTINGS["models_dir"]
 FACES_DIR = _SETTINGS["faces_dir"]
+OBSTACLE_STOP_CM = _SETTINGS["obstacle_stop_cm"]
 
 FACE_DETECTOR_MODEL = MODELS_DIR / "face_detection_yunet_2023mar.onnx"
 FACE_RECOGNIZER_MODEL = MODELS_DIR / "face_recognition_sface_2021dec.onnx"
@@ -125,6 +143,9 @@ MOTOR_WATCHDOG_TIMEOUT = 0.5    # s bez príkazu -> automatické zastavenie
 ULTRASONIC_TRIGGER_PIN = 5
 ULTRASONIC_ECHO_PIN = 6
 ULTRASONIC_ECHO_TIMEOUT = 0.03  # s
+ULTRASONIC_MIN_INTERVAL = 0.06  # s minimálny akustický odstup medzi pulzmi
+ULTRASONIC_POLL_INTERVAL = 0.08 # s interval merania v pozadí
+ULTRASONIC_MAX_AGE = 0.5        # s maximálny vek cachovaného merania
 
 # --------------------------------------------------------------------------- #
 # 3.5" SPI displej
@@ -137,6 +158,7 @@ DISPLAY_HEIGHT = 320
 DISPLAY_SPI_BUS = 0
 DISPLAY_SPI_DEVICE = 0
 DISPLAY_SPI_SPEED_HZ = 32000000
+DISPLAY_IP_CACHE_TTL = 30.0     # s cache lokálnej LAN IP
 
 # --------------------------------------------------------------------------- #
 # PCA9685 servá: kanály, pulzné rozsahy, limity a predvolené uhly
@@ -204,7 +226,7 @@ DEFAULT_ANGLES = {
     SHOULDER_A: 10,
     SHOULDER_B: 170,
     ELBOW_CHANNEL: 180,
-    WRIST_CHANNEL: 90,
+    WRIST_CHANNEL: 40,
     GRIP_CHANNEL: 120,
     PAN_CHANNEL: 100,
     TILT_CHANNEL: 130,
@@ -212,13 +234,13 @@ DEFAULT_ANGLES = {
 
 # Parkovanie a ochrana predného 3.5" displeja pred nárazom zápästia (WRIST)
 # Pozn.: pre WRIST_CHANNEL menší uhol = viac dohora (wrist_up uberá uhol).
-PARK_WRIST_ANGLE = 60
+PARK_WRIST_ANGLE = 40
 PARK_SHOULDER_LIFT_ANGLE = 75
 PARK_ROTATE_ANGLE = 120
 PARK_STEP_DELAY = 0.02
 PARK_FINAL_DELAY = 0.025
 
-WRIST_DISPLAY_SAFE_MAX = 60       # max. uhol WRIST (najviac nadol) pri prechode nad displejom
+WRIST_DISPLAY_SAFE_MAX = 40       # max. uhol WRIST (najviac nadol) pri prechode nad displejom
 SHOULDER_WRIST_GUARD_MIN = 30     # zadná hranica zóny displeja pre SHOULDER_A
 SHOULDER_WRIST_GUARD_MAX = 125    # predná hranica zóny displeja pre SHOULDER_A
 WRIST_GUARD_STEP_DELAY = 0.01     # pauza medzi krokmi automatického zdvihu WRIST

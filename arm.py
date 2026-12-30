@@ -90,14 +90,15 @@ def move_servo(channel, angle):
         _set_servo_locked(channel, angle)
 
 
-def move_shoulder(angle):
+def move_shoulder(angle) -> bool:
     """
     Ovláda obe ramenové servá naraz (jedno invertovane) pod jedným zámkom.
     Pri pohybe ramena dozadu cez zónu predného displeja najprv nadvihne zápästie (WRIST).
+    Vráti True, ak bol pohyb ramena zapísaný; False pri chýbajúcom kite alebo prerušení cez release_servos().
     """
     with _kit_lock:
         if not kit:
-            return
+            return False
         curr_s = current_angles.get(SHOULDER_A, default_angles[SHOULDER_A])
         curr_w = current_angles.get(WRIST_CHANNEL, default_angles[WRIST_CHANNEL])
         safe_a = clamp_angle(SHOULDER_A, angle)
@@ -115,7 +116,7 @@ def move_shoulder(angle):
         while True:
             with _kit_lock:
                 if not kit or _release_token != token:
-                    return
+                    return False
                 w = current_angles.get(WRIST_CHANNEL, default_angles[WRIST_CHANNEL])
                 if w <= target_w:
                     break
@@ -126,9 +127,10 @@ def move_shoulder(angle):
 
     with _kit_lock:
         if not kit or _release_token != token:
-            return
+            return False
         _set_servo_locked(SHOULDER_A, safe_a)
         _set_servo_locked(SHOULDER_B, 180 - safe_a)
+        return True
 
 
 def initialize_arm():
@@ -210,8 +212,9 @@ def rotate_right():
 
 def arm_up():
     curr_shoulder = current_angles.get(SHOULDER_A, default_angles[SHOULDER_A])
-    move_shoulder(curr_shoulder - STEP) # Po výmene serv ide uhol pre UP nadol (smerom k 0)
-    
+    if not move_shoulder(curr_shoulder - STEP):  # Po výmene serv ide uhol pre UP nadol (smerom k 0)
+        return
+
     # Pridanie pohybu lakťa (inverzne k ramenu pre udržanie roviny)
     curr_elbow = current_angles.get(ELBOW_CHANNEL, default_angles[ELBOW_CHANNEL])
     safe_elbow = min(ELBOW_SAFE_MAX, curr_elbow + STEP)
@@ -220,8 +223,9 @@ def arm_up():
 
 def arm_down():
     curr_shoulder = current_angles.get(SHOULDER_A, default_angles[SHOULDER_A])
-    move_shoulder(curr_shoulder + STEP) # Po výmene serv ide uhol pre DOWN nahor (smerom k 180)
-    
+    if not move_shoulder(curr_shoulder + STEP):  # Po výmene serv ide uhol pre DOWN nahor (smerom k 180)
+        return
+
     # Pridanie pohybu lakťa (inverzne k ramenu pre udržanie roviny)
     curr_elbow = current_angles.get(ELBOW_CHANNEL, default_angles[ELBOW_CHANNEL])
     safe_elbow = max(ELBOW_SAFE_MIN, curr_elbow - STEP)
@@ -440,9 +444,9 @@ def _move_smoothly(targets, delay=None, include_shoulder=False) -> bool:
 def park_arm(_prelocked=False) -> str:
     """
     Postupne a bezpečne zaparkuje rameno na chrbát:
-    0. Ak je zápästie sklopené nadol (WRIST > 60°), najprv ho zdvihne na 60° pred pohybom ramena.
+    0. Ak je zápästie sklopené nadol (WRIST > 40°), najprv ho zdvihne na 40° pred pohybom ramena.
     1. Zdvihne rameno (SHOULDER -> 75°) samostatne bez pohybu zápästia.
-    2. Vycentruje základňu (ROTATE -> 120°) a dorovná zápästie (WRIST -> 60°).
+    2. Vycentruje základňu (ROTATE -> 120°) a dorovná zápästie (WRIST -> 40°).
     3. Zloží lakeť (ELBOW -> 180°) na rameno (skráti páku na minimum).
     4. Dokončí položenie zloženého ramena na chrbát (SHOULDER -> 10°).
     5. Uvoľní všetky servá (ak parkovanie nebolo prerušené).
