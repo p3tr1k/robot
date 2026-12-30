@@ -40,11 +40,17 @@ fi
 /home/robot/.local/bin/uv pip install --python .venv/bin/python -r pyproject.toml --extra rpi
 
 sudo systemctl restart robot-web.service
-sleep 3
 systemctl is-active --quiet robot-web.service
 
-curl -sf --max-time 5 http://127.0.0.1:5000/distance >/dev/null
-curl -sf --max-time 5 http://127.0.0.1:5000/faces/status >/dev/null
+for i in $(seq 1 15); do
+    if curl -sf --max-time 2 http://127.0.0.1:5000/distance >/dev/null && \
+       curl -sf --max-time 2 http://127.0.0.1:5000/faces/status >/dev/null; then
+        echo "Deploy OK ($(git rev-parse --short HEAD))."
+        exit 0
+    fi
+    sleep 1
+done
 
-echo "Deploy OK ($(git rev-parse --short HEAD))."
+echo "Chyba: healthcheck po reštarte robot-web.service zlyhal." >&2
+exit 1
 EOF
