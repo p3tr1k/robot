@@ -112,6 +112,7 @@
             border: 1px solid rgba(255, 255, 255, 0.08);
             box-shadow: 0 10px 30px rgba(0,0,0,0.5);
             position: relative;
+            touch-action: none;
         }
 
         .d-pad.small {
@@ -134,6 +135,68 @@
             box-shadow: inset 0 2px 5px rgba(255,255,255,0.1), 0 4px 6px rgba(0,0,0,0.3);
             transition: all 0.05s ease-out;
             cursor: pointer;
+            touch-action: none;
+        }
+
+        .stop-center-btn {
+            grid-column: 2;
+            grid-row: 2;
+            font-size: 16px;
+            border-radius: 50%;
+            background: rgba(255, 60, 60, 0.25);
+            border: 1px solid rgba(255, 90, 90, 0.55);
+            color: #ff9a9a;
+        }
+
+        .stop-center-btn:active {
+            background: rgba(255, 60, 60, 0.7);
+            color: #fff;
+        }
+
+        /* Neblokujúci stavový banner */
+        #statusToast {
+            position: fixed;
+            top: 46px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 12;
+            pointer-events: none;
+            max-width: min(92vw, 440px);
+            padding: 6px 14px;
+            border-radius: 12px;
+            font-size: 12px;
+            font-weight: 600;
+            text-align: center;
+            backdrop-filter: blur(14px);
+            -webkit-backdrop-filter: blur(14px);
+            box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            color: #fff;
+            background: rgba(30, 34, 46, 0.88);
+        }
+
+        #statusToast.info {
+            background: rgba(40, 80, 140, 0.88);
+            border-color: rgba(100, 170, 255, 0.45);
+            color: #e6f2ff;
+        }
+
+        #statusToast.ok {
+            background: rgba(28, 110, 64, 0.88);
+            border-color: rgba(110, 235, 160, 0.45);
+            color: #dcffe9;
+        }
+
+        #statusToast.warn {
+            background: rgba(150, 96, 18, 0.92);
+            border-color: rgba(255, 200, 80, 0.55);
+            color: #fff3d1;
+        }
+
+        #statusToast.error {
+            background: rgba(150, 36, 36, 0.92);
+            border-color: rgba(255, 100, 100, 0.55);
+            color: #ffe2e2;
         }
 
         .d-pad.small .d-btn {
@@ -215,6 +278,7 @@
             cursor: pointer;
             box-shadow: inset 0 1px 2px rgba(255,255,255,0.05), 0 2px 4px rgba(0,0,0,0.2);
             white-space: nowrap;
+            touch-action: none;
         }
 
         .arm-btn:active, .arm-btn.active {
@@ -240,12 +304,19 @@
             display: flex;
             align-items: center;
             justify-content: center;
+            touch-action: none;
         }
 
         .release-btn:active {
             background: rgba(255, 40, 40, 0.8);
             color: white;
             transform: scale(0.95);
+        }
+
+        .release-btn:disabled, .d-btn:disabled, .arm-btn:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+            transform: none;
         }
 
         /* Skrytie posuvníkov */
@@ -271,6 +342,9 @@
         <button id="lightBtn" onclick="toggleLight()" style="margin-left: 4px; background: rgba(255,255,255,0.12); border: 1px solid rgba(255,255,255,0.2); border-radius: 10px; padding: 3px 8px; color: #ffd866; cursor: pointer;">💡</button>
         <button id="shutdownBtn" onclick="shutdownRobot()" style="margin-left: 4px; background: rgba(255,60,60,0.22); border: 1px solid rgba(255,80,80,0.45); border-radius: 10px; padding: 3px 8px; color: #ff7b72; cursor: pointer;" title="Vypnúť robota">⏻</button>
     </div>
+
+    <!-- Kompaktný neblokujúci stavový banner -->
+    <div id="statusToast" role="status" aria-live="polite" style="display: none;"></div>
 
     <!-- Kompaktné okno pre hlas a fotenie tvárí -->
     <div id="voiceModal" style="display: none; position: fixed; top: 52px; left: 50%; transform: translateX(-50%); z-index: 20; width: 310px; max-width: 92vw; background: rgba(20,24,36,0.92); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); border: 1px solid rgba(255,255,255,0.16); border-radius: 16px; padding: 12px; color: #fff; box-shadow: 0 12px 32px rgba(0,0,0,0.6);">
@@ -311,6 +385,7 @@
                 <div class="pad-label">Jazda</div>
                 <button class="d-btn up action-btn" data-action="forward">W</button>
                 <button class="d-btn left action-btn" data-action="left">A</button>
+                <button id="stopBtn" type="button" class="d-btn stop-center-btn" onclick="emergencyStop()" title="Núdzový STOP">■</button>
                 <button class="d-btn right action-btn" data-action="right">D</button>
                 <button class="d-btn down action-btn" data-action="backward">S</button>
             </div>
@@ -320,8 +395,8 @@
         <!-- Pravý palec: Rameno -->
         <div class="panel right-panel">
             <div style="display: flex; gap: 10px; margin-bottom: 6px;">
-                <button class="release-btn park-btn" onclick="parkArm()" style="background: rgba(40, 150, 255, 0.2); color: #55aaff; border-color: rgba(40, 150, 255, 0.4);" title="Parkovať">🅿️</button>
-                <button class="release-btn" onclick="releaseServos()" title="Uvoľniť">⚠️</button>
+                <button id="parkBtn" class="release-btn park-btn" onclick="parkArm()" style="background: rgba(40, 150, 255, 0.2); color: #55aaff; border-color: rgba(40, 150, 255, 0.4);" title="Parkovať">🅿️</button>
+                <button id="releaseBtn" class="release-btn" onclick="releaseServos()" title="Uvoľniť">⚠️</button>
             </div>
             <div class="arm-grid">
                 
@@ -352,15 +427,225 @@
 
     <!-- JavaScript Logika -->
     <script>
-        let activeAction = null;
-        let isFetching = false;
-        let armParkPromptOpen = false;
-
         const MOTOR_ACTIONS = new Set(['forward', 'backward', 'left', 'right']);
+        const SINGLE_CLICK_ACTIONS = new Set(['cam_center', 'grip_open', 'grip_close']);
+        const REPEAT_INTERVAL_MS = 100;
+        const DISTANCE_POLL_MS = 500;
+        const DISTANCE_TIMEOUT_MS = 2000;
+        const PARK_BTN_DEFAULT = '🅿️';
+        const RELEASE_BTN_DEFAULT = '⚠️';
 
-        async function sendCommand(action) {
+        // Stav kanálov (oddelenie jazdy od ramena/kamery)
+        const activePointers = new Map(); // pointerId -> { action, category, btn }
+        const singleInFlight = new Set();
+
+        let driveActiveAction = null;
+        let driveInFlight = false;
+        let driveTimer = null;
+        let driveSeq = 0;
+        let pendingTrailingStopSeq = null;
+
+        let servoActiveAction = null;
+        let servoInFlight = false;
+        let servoTimer = null;
+
+        let armParkPromptOpen = false;
+        let isParkingArm = false;
+        let parkBtnResetTimer = null;
+        let releaseBtnResetTimer = null;
+        let statusToastTimer = null;
+        let distanceTimer = null;
+
+        function getActionCategory(action) {
+            if (MOTOR_ACTIONS.has(action)) return 'drive';
+            if (SINGLE_CLICK_ACTIONS.has(action)) return 'single';
+            return 'servo';
+        }
+
+        function showStatus(message, level = 'info', durationMs = 2800) {
+            const toast = document.getElementById('statusToast');
+            if (!toast) return;
+            if (statusToastTimer !== null) {
+                clearTimeout(statusToastTimer);
+                statusToastTimer = null;
+            }
+            toast.textContent = message;
+            toast.className = level;
+            toast.style.display = 'block';
+            if (durationMs > 0) {
+                statusToastTimer = setTimeout(() => {
+                    toast.style.display = 'none';
+                    statusToastTimer = null;
+                }, durationMs);
+            }
+        }
+
+        function hasActivePointerForButton(btn) {
+            for (const entry of activePointers.values()) {
+                if (entry.btn === btn) return true;
+            }
+            return false;
+        }
+
+        function hasActiveCategory(category) {
+            for (const entry of activePointers.values()) {
+                if (entry.category === category) return true;
+            }
+            return false;
+        }
+
+        function getLatestActiveAction(category) {
+            let latest = null;
+            for (const entry of activePointers.values()) {
+                if (entry.category === category) latest = entry.action;
+            }
+            return latest;
+        }
+
+        function clearCategoryPointersAndVisuals(category) {
+            for (const [pid, entry] of Array.from(activePointers.entries())) {
+                if (entry.category === category) {
+                    activePointers.delete(pid);
+                    if (entry.btn && !hasActivePointerForButton(entry.btn)) {
+                        entry.btn.classList.remove('active');
+                    }
+                }
+            }
+            document.querySelectorAll('.action-btn.active').forEach(el => {
+                if (getActionCategory(el.dataset.action) === category) {
+                    el.classList.remove('active');
+                }
+            });
+        }
+
+        function stopDriveTimer() {
+            if (driveTimer !== null) {
+                clearTimeout(driveTimer);
+                driveTimer = null;
+            }
+        }
+
+        function stopServoTimer() {
+            if (servoTimer !== null) {
+                clearTimeout(servoTimer);
+                servoTimer = null;
+            }
+        }
+
+        function stopServoLoop() {
+            stopServoTimer();
+            servoActiveAction = null;
+        }
+
+        async function sendStopCommand() {
+            try {
+                const response = await fetch('/command/stop', { method: 'POST' });
+                if (!response.ok) {
+                    const data = await response.json().catch(() => ({}));
+                    showStatus(data.message || `Chyba zastavenia (${response.status})`, 'error');
+                }
+                return response;
+            } catch (error) {
+                console.error('Stop API Error:', error);
+                showStatus('Chyba spojenia pri zastavení robota.', 'error');
+                return null;
+            }
+        }
+
+        function requestDriveStop() {
+            stopDriveTimer();
+            driveActiveAction = null;
+            driveSeq += 1;
+            const stopSeq = driveSeq;
+
+            if (!driveInFlight) {
+                pendingTrailingStopSeq = null;
+                sendStopCommand();
+                return;
+            }
+
+            // Ak práve letí drive request, pošleme okamžitý stop a pri dobehnutí drive
+            // (pokiaľ neskončil 409) pošleme poistný stop.
+            pendingTrailingStopSeq = stopSeq;
+            sendStopCommand();
+        }
+
+        function emergencyStop() {
+            clearCategoryPointersAndVisuals('drive');
+            requestDriveStop();
+        }
+
+        async function handleCommandFailure(response, category, error) {
+            if (error) {
+                if (category === 'drive') {
+                    stopDriveTimer();
+                    driveActiveAction = null;
+                    pendingTrailingStopSeq = null;
+                    clearCategoryPointersAndVisuals('drive');
+                } else if (category === 'servo') {
+                    stopServoLoop();
+                    clearCategoryPointersAndVisuals('servo');
+                }
+                console.error('API Error:', error);
+                showStatus('Chyba spojenia s robotom.', 'error');
+                return;
+            }
+
+            const data = await response.json().catch(() => ({}));
+
+            if (response.status === 409) {
+                if (category === 'drive') {
+                    stopDriveTimer();
+                    driveActiveAction = null;
+                    pendingTrailingStopSeq = null;
+                    clearCategoryPointersAndVisuals('drive');
+                } else if (category === 'servo') {
+                    stopServoLoop();
+                    clearCategoryPointersAndVisuals('servo');
+                }
+
+                if (data.status === 'arm_not_parked') {
+                    const msg = data.message || 'Rameno nie je zaparkované.';
+                    showStatus(msg, 'warn');
+                    if (!armParkPromptOpen) {
+                        armParkPromptOpen = true;
+                        try {
+                            if (confirm(msg + '\n\nChceš spustiť parkovanie ramena?')) {
+                                parkArm();
+                            }
+                        } finally {
+                            armParkPromptOpen = false;
+                        }
+                    }
+                } else if (data.status === 'obstacle_ahead') {
+                    const distText = (typeof data.distance_cm === 'number' && Number.isFinite(data.distance_cm))
+                        ? ` (${data.distance_cm.toFixed(1)} cm)`
+                        : '';
+                    showStatus(`🛑 Prekážka vpredu${distText} – jazda vpred zastavená`, 'warn');
+                } else if (data.status === 'busy') {
+                    showStatus(data.message || '⏳ Prebieha parkovanie ramena...', 'warn');
+                } else {
+                    showStatus(data.message || 'Príkaz bol odmietnutý (409).', 'warn');
+                }
+                return;
+            }
+
+            if (!response.ok) {
+                if (category === 'drive') {
+                    stopDriveTimer();
+                    driveActiveAction = null;
+                    clearCategoryPointersAndVisuals('drive');
+                } else if (category === 'servo') {
+                    stopServoLoop();
+                    clearCategoryPointersAndVisuals('servo');
+                }
+                showStatus(data.message || `Chyba príkazu (${response.status})`, 'error');
+            }
+        }
+
+        async function executeCommand(action, category) {
             const options = { method: 'POST' };
-            if (MOTOR_ACTIONS.has(action)) {
+            if (category === 'drive') {
                 const slider = document.getElementById('speedSlider');
                 const speed = slider ? Number(slider.value) : 100;
                 options.headers = { 'Content-Type': 'application/json' };
@@ -369,154 +654,350 @@
             try {
                 const response = await fetch(`/command/${action}`, options);
                 if (response.status === 409) {
-                    const data = await response.json().catch(() => ({}));
-                    activeAction = null;
-                    document.querySelectorAll('.action-btn.active').forEach(el => el.classList.remove('active'));
-                    if (data.status === 'arm_not_parked' && !armParkPromptOpen) {
-                        armParkPromptOpen = true;
-                        try {
-                            if (confirm((data.message || 'Rameno nie je zaparkované.') + '\n\nChceš spustiť parkovanie ramena?')) {
-                                parkArm();
-                            }
-                        } finally {
-                            armParkPromptOpen = false;
-                        }
-                    }
+                    await handleCommandFailure(response, category, null);
+                    return { response, status409: true };
                 }
-                return response;
+                if (!response.ok) {
+                    await handleCommandFailure(response, category, null);
+                    return { response, status409: false };
+                }
+                return { response, status409: false };
             } catch (error) {
-                console.error('API Error:', error);
+                await handleCommandFailure(null, category, error);
+                return { response: null, status409: false };
             }
         }
 
-        async function actionLoop() {
-            if (!activeAction || isFetching) return;
-            isFetching = true;
+        function scheduleDriveLoop(immediate = false) {
+            if (!driveActiveAction || driveInFlight) return;
+            stopDriveTimer();
+            if (immediate) {
+                runDriveTick();
+            } else {
+                driveTimer = setTimeout(() => {
+                    driveTimer = null;
+                    runDriveTick();
+                }, REPEAT_INTERVAL_MS);
+            }
+        }
+
+        async function runDriveTick() {
+            if (!driveActiveAction || driveInFlight) return;
+            const action = driveActiveAction;
+            driveInFlight = true;
+            let got409 = false;
             try {
-                await sendCommand(activeAction);
+                const result = await executeCommand(action, 'drive');
+                got409 = result.status409;
             } finally {
-                isFetching = false;
-            }
-
-            // Loop while action is active
-            if (activeAction) {
-                setTimeout(actionLoop, 20);
-            }
-        }
-
-        function startAction(action, btnElement, event) {
-            if (event && event.cancelable) event.preventDefault(); 
-            btnElement.classList.add('active'); // Vizuálny feedback
-            if (activeAction !== action) {
-                activeAction = action;
-                actionLoop();
+                driveInFlight = false;
+                if (got409) {
+                    pendingTrailingStopSeq = null;
+                } else if (pendingTrailingStopSeq !== null && pendingTrailingStopSeq === driveSeq && !driveActiveAction) {
+                    pendingTrailingStopSeq = null;
+                    sendStopCommand();
+                } else if (driveActiveAction) {
+                    scheduleDriveLoop(false);
+                }
             }
         }
 
-        function stopAction(btnElement, event) {
-            if (event && event.cancelable) event.preventDefault();
-            btnElement.classList.remove('active');
-            if (activeAction) {
-                activeAction = null;
-                sendCommand('stop');
+        function scheduleServoLoop(immediate = false) {
+            if (!servoActiveAction || servoInFlight) return;
+            stopServoTimer();
+            if (immediate) {
+                runServoTick();
+            } else {
+                servoTimer = setTimeout(() => {
+                    servoTimer = null;
+                    runServoTick();
+                }, REPEAT_INTERVAL_MS);
             }
         }
 
-        // Hromadné priradenie eventov (aby sa eliminovali duplicity touch/mouse)
+        async function runServoTick() {
+            if (!servoActiveAction || servoInFlight) return;
+            const action = servoActiveAction;
+            servoInFlight = true;
+            try {
+                await executeCommand(action, 'servo');
+            } finally {
+                servoInFlight = false;
+                if (servoActiveAction) {
+                    scheduleServoLoop(false);
+                }
+            }
+        }
+
+        async function sendSingleAction(action) {
+            if (singleInFlight.has(action)) return;
+            singleInFlight.add(action);
+            try {
+                await executeCommand(action, 'single');
+            } finally {
+                singleInFlight.delete(action);
+            }
+        }
+
+        function handlePointerDown(action, btn, e) {
+            if (e.pointerType === 'mouse' && e.button !== 0) return;
+            if (e.cancelable) e.preventDefault();
+
+            try {
+                if (typeof btn.setPointerCapture === 'function') {
+                    btn.setPointerCapture(e.pointerId);
+                }
+            } catch (_) {}
+
+            const category = getActionCategory(action);
+            activePointers.set(e.pointerId, { action, category, btn });
+            btn.classList.add('active');
+
+            if (category === 'drive') {
+                if (driveActiveAction !== action) {
+                    driveSeq += 1;
+                    driveActiveAction = action;
+                    pendingTrailingStopSeq = null;
+                }
+                scheduleDriveLoop(true);
+            } else if (category === 'servo') {
+                servoActiveAction = action;
+                scheduleServoLoop(true);
+            } else if (category === 'single') {
+                sendSingleAction(action);
+            }
+        }
+
+        function handlePointerRelease(e) {
+            const entry = activePointers.get(e.pointerId);
+            if (!entry) return;
+
+            activePointers.delete(e.pointerId);
+            if (entry.btn && !hasActivePointerForButton(entry.btn)) {
+                entry.btn.classList.remove('active');
+            }
+
+            if (entry.category === 'drive') {
+                const nextDrive = getLatestActiveAction('drive');
+                if (nextDrive) {
+                    if (driveActiveAction !== nextDrive) {
+                        driveSeq += 1;
+                        driveActiveAction = nextDrive;
+                        pendingTrailingStopSeq = null;
+                    }
+                    scheduleDriveLoop(true);
+                } else {
+                    requestDriveStop();
+                }
+            } else if (entry.category === 'servo') {
+                const nextServo = getLatestActiveAction('servo');
+                if (nextServo) {
+                    servoActiveAction = nextServo;
+                    scheduleServoLoop(true);
+                } else {
+                    stopServoLoop();
+                }
+            }
+            // Pre 'single' nikdy neposielame /command/stop
+        }
+
+        function handleWindowInterrupt() {
+            const shouldStopDrive = Boolean(
+                driveActiveAction ||
+                driveInFlight ||
+                pendingTrailingStopSeq !== null ||
+                hasActiveCategory('drive')
+            );
+
+            activePointers.clear();
+            document.querySelectorAll('.action-btn.active').forEach(el => el.classList.remove('active'));
+            stopDriveTimer();
+            stopServoLoop();
+
+            if (shouldStopDrive) {
+                requestDriveStop();
+            }
+        }
+
+        // Hromadné priradenie výhradne Pointer Events
         document.querySelectorAll('.action-btn').forEach(btn => {
             const action = btn.dataset.action;
-            
-            // Start
-            btn.addEventListener('mousedown', (e) => startAction(action, btn, e));
-            btn.addEventListener('touchstart', (e) => startAction(action, btn, e));
-            
-            // Stop
-            btn.addEventListener('mouseup', (e) => stopAction(btn, e));
-            btn.addEventListener('mouseleave', (e) => stopAction(btn, e));
-            btn.addEventListener('touchend', (e) => stopAction(btn, e));
-            btn.addEventListener('touchcancel', (e) => stopAction(btn, e));
-            
-            // Blokovanie menu pri dlhom podržaní na mobile
+            btn.addEventListener('pointerdown', (e) => handlePointerDown(action, btn, e));
+            btn.addEventListener('pointerup', handlePointerRelease);
+            btn.addEventListener('pointercancel', handlePointerRelease);
+            btn.addEventListener('lostpointercapture', handlePointerRelease);
             btn.addEventListener('contextmenu', e => e.preventDefault());
         });
 
-        // Samostatná funkcia pre parkovanie
+        window.addEventListener('pointerup', handlePointerRelease);
+        window.addEventListener('pointercancel', handlePointerRelease);
+        window.addEventListener('blur', handleWindowInterrupt);
+        window.addEventListener('pagehide', handleWindowInterrupt);
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) handleWindowInterrupt();
+        });
+
+        // Samostatná funkcia pre parkovanie (s dvojklik guardom)
         function parkArm() {
-            const btn = document.querySelector('.park-btn');
-            const originalText = btn.innerText;
-            btn.innerText = "⏳";
+            if (isParkingArm) return;
+            const btn = document.getElementById('parkBtn') || document.querySelector('.park-btn');
+            isParkingArm = true;
+            if (parkBtnResetTimer !== null) {
+                clearTimeout(parkBtnResetTimer);
+                parkBtnResetTimer = null;
+            }
+            if (btn) {
+                btn.disabled = true;
+                btn.innerText = '⏳';
+            }
+
+            const shouldStopDrive = Boolean(
+                driveActiveAction ||
+                driveInFlight ||
+                pendingTrailingStopSeq !== null ||
+                hasActiveCategory('drive')
+            );
+            activePointers.clear();
+            document.querySelectorAll('.action-btn.active').forEach(el => el.classList.remove('active'));
+            stopDriveTimer();
+            stopServoLoop();
+            if (shouldStopDrive) {
+                requestDriveStop();
+            }
 
             fetch('/command/park_arm', { method: 'POST' })
                 .then(async response => {
                     const data = await response.json().catch(() => ({}));
                     if (response.ok && data.status === 'success') {
-                        btn.innerText = "✅";
+                        if (btn) btn.innerText = '✅';
+                        showStatus('Rameno zaparkované.', 'ok');
                     } else if (data.status === 'aborted' || data.status === 'busy') {
-                        btn.innerText = "⚠️";
+                        if (btn) btn.innerText = '⚠️';
+                        showStatus(data.message || 'Parkovanie bolo prerušené.', 'warn');
                     } else {
-                        btn.innerText = "❌";
+                        if (btn) btn.innerText = '❌';
+                        showStatus(data.message || 'Chyba pri parkovaní ramena.', 'error');
                     }
-                    setTimeout(() => btn.innerText = originalText, 1500);
                 })
                 .catch(error => {
                     console.error('Chyba:', error);
-                    btn.innerText = "❌";
-                    setTimeout(() => btn.innerText = originalText, 1500);
+                    if (btn) btn.innerText = '❌';
+                    showStatus('Chyba spojenia pri parkovaní ramena.', 'error');
+                })
+                .finally(() => {
+                    isParkingArm = false;
+                    if (btn) {
+                        btn.disabled = false;
+                        parkBtnResetTimer = setTimeout(() => {
+                            btn.innerText = PARK_BTN_DEFAULT;
+                            parkBtnResetTimer = null;
+                        }, 1500);
+                    }
                 });
         }
 
-        // Samostatná funkcia pre uvoľnenie serv
+        // Samostatná funkcia pre uvoľnenie serv (vždy klikateľná aj počas parkArm)
         function releaseServos() {
-            const btn = document.querySelectorAll('.release-btn')[1]; // Druhé tlačidlo v poradí
-            const originalText = btn.innerText;
-            btn.innerText = "⏳";
-            
+            const btn = document.getElementById('releaseBtn');
+            if (releaseBtnResetTimer !== null) {
+                clearTimeout(releaseBtnResetTimer);
+                releaseBtnResetTimer = null;
+            }
+            if (btn) btn.innerText = '⏳';
+
             fetch('/release_servos', { method: 'POST' })
-                .then(response => response.json())
-                .then(data => {
-                    btn.innerText = "✅";
-                    setTimeout(() => btn.innerText = originalText, 1500);
+                .then(async response => {
+                    const data = await response.json().catch(() => ({}));
+                    if (response.ok && data.status === 'success') {
+                        if (btn) btn.innerText = '✅';
+                        showStatus('Servá uvoľnené.', 'ok');
+                    } else {
+                        if (btn) btn.innerText = '❌';
+                        showStatus(data.message || 'Chyba pri uvoľnení serv.', 'error');
+                    }
                 })
                 .catch(error => {
                     console.error('Chyba:', error);
-                    btn.innerText = "❌";
-                    setTimeout(() => btn.innerText = originalText, 1500);
+                    if (btn) btn.innerText = '❌';
+                    showStatus('Chyba spojenia pri uvoľnení serv.', 'error');
+                })
+                .finally(() => {
+                    if (btn) {
+                        releaseBtnResetTimer = setTimeout(() => {
+                            btn.innerText = RELEASE_BTN_DEFAULT;
+                            releaseBtnResetTimer = null;
+                        }, 1500);
+                    }
                 });
         }
 
-        // Priebežné čítanie vzdialenosti z ultrazvuku
+        // Priebežné čítanie vzdialenosti z ultrazvuku (rekurzívny setTimeout + AbortController)
         async function updateDistance() {
+            if (distanceTimer !== null) {
+                clearTimeout(distanceTimer);
+                distanceTimer = null;
+            }
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), DISTANCE_TIMEOUT_MS);
+            const el = document.getElementById('distanceValue');
             try {
-                const res = await fetch('/distance');
-                const data = await res.json();
-                const el = document.getElementById('distanceValue');
-                if (el) {
-                    el.textContent = data.distance_cm !== null ? data.distance_cm.toFixed(1) : '--';
+                const res = await fetch('/distance', {
+                    signal: controller.signal,
+                    cache: 'no-store'
+                });
+                if (!res.ok) {
+                    if (el) el.textContent = '--';
+                    return;
                 }
-            } catch (e) {}
+                const data = await res.json();
+                if (el) {
+                    el.textContent = (typeof data.distance_cm === 'number' && Number.isFinite(data.distance_cm))
+                        ? data.distance_cm.toFixed(1)
+                        : '--';
+                }
+            } catch (e) {
+                if (el) el.textContent = '--';
+            } finally {
+                clearTimeout(timeoutId);
+                distanceTimer = setTimeout(updateDistance, DISTANCE_POLL_MS);
+            }
         }
-        setInterval(updateDistance, 500);
         updateDistance();
 
         function toggleLight() {
             fetch('/toggle_light', { method: 'POST' })
-                .then(res => res.json())
-                .then(data => {
+                .then(async res => {
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                        showStatus(data.message || `Chyba svetla (${res.status})`, 'error');
+                        return;
+                    }
                     const btn = document.getElementById('lightBtn');
                     if (btn) btn.style.background = data.light_on ? 'rgba(255,230,100,0.45)' : 'rgba(255,255,255,0.12)';
                 })
-                .catch(e => console.error(e));
+                .catch(e => {
+                    console.error(e);
+                    showStatus('Chyba spojenia pri prepínaní svetla.', 'error');
+                });
         }
 
         function shutdownRobot() {
             if (!confirm('Naozaj chceš vypnúť robota?')) return;
             fetch('/shutdown', { method: 'POST' })
-                .then(res => res.json())
-                .then(() => {
+                .then(async res => {
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                        showStatus(data.message || `Chyba vypínania (${res.status})`, 'error');
+                        return;
+                    }
                     const btn = document.getElementById('shutdownBtn');
                     if (btn) btn.textContent = '⏳';
+                    showStatus(data.message || 'Vypínam robota...', 'warn');
                 })
-                .catch(e => console.error(e));
+                .catch(e => {
+                    console.error(e);
+                    showStatus('Chyba spojenia pri vypínaní robota.', 'error');
+                });
         }
 
         function setVoiceStatus(msg) {
@@ -538,7 +1019,13 @@
             const opening = m.style.display === 'none';
             m.style.display = opening ? 'block' : 'none';
             if (opening) {
-                fetch('/faces/status').then(r => r.json()).then(d => updateFaceCounts(d.counts)).catch(() => {});
+                fetch('/faces/status')
+                    .then(async r => {
+                        if (!r.ok) return;
+                        const d = await r.json().catch(() => ({}));
+                        updateFaceCounts(d.counts);
+                    })
+                    .catch(() => {});
             }
         }
 
@@ -558,14 +1045,18 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ text })
                 });
+                const data = await res.json().catch(() => ({}));
                 if (res.ok) {
                     setVoiceStatus('Odoslané.');
                     input.value = '';
                 } else {
-                    setVoiceStatus('Chyba pri odosielaní.');
+                    const msg = data.message || `Chyba pri odosielaní (${res.status}).`;
+                    setVoiceStatus(msg);
+                    showStatus(msg, 'error');
                 }
             } catch (e) {
                 setVoiceStatus('Chyba spojenia.');
+                showStatus('Chyba spojenia.', 'error');
             }
         }
 
@@ -577,11 +1068,18 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ name })
                 });
-                const data = await res.json();
-                setVoiceStatus(data.message || 'Hotovo.');
-                updateFaceCounts(data.counts);
+                const data = await res.json().catch(() => ({}));
+                if (res.ok) {
+                    setVoiceStatus(data.message || 'Hotovo.');
+                    updateFaceCounts(data.counts);
+                } else {
+                    const msg = data.message || `Chyba pri ukladaní fotky (${res.status}).`;
+                    setVoiceStatus(msg);
+                    showStatus(msg, 'error');
+                }
             } catch (e) {
                 setVoiceStatus('Chyba pri ukladaní fotky.');
+                showStatus('Chyba pri ukladaní fotky.', 'error');
             }
         }
 
@@ -595,15 +1093,18 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ duration: 5 })
                 });
-                const data = await res.json();
+                const data = await res.json().catch(() => ({}));
                 if (res.ok && data.answer) {
                     const who = data.person ? ` (${data.person})` : '';
                     setVoiceStatus(`🤖${who}: ${data.answer}`);
                 } else {
-                    setVoiceStatus(data.message || 'Nepodarilo sa odpovedať.');
+                    const msg = data.message || `Nepodarilo sa odpovedať (${res.status}).`;
+                    setVoiceStatus(msg);
+                    if (!res.ok) showStatus(msg, 'error');
                 }
             } catch (e) {
                 setVoiceStatus('Chyba spojenia.');
+                showStatus('Chyba spojenia.', 'error');
             } finally {
                 if (btn) btn.disabled = false;
             }
