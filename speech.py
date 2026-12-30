@@ -1,4 +1,5 @@
 import logging
+import math
 import os
 import struct
 import subprocess
@@ -62,19 +63,60 @@ def is_bt_connected():
         return False
 
 
+def validate_speak_request(text, volume=DEFAULT_VOLUME) -> tuple[str, float]:
+    """Overí text a hlasitosť pre TTS požiadavku."""
+    if not isinstance(text, str):
+        raise ValueError("Text musí byť reťazec.")
+    cleaned = text.strip()
+    if not cleaned:
+        raise ValueError("Chýba text.")
+    if len(cleaned) > config.SPEECH_MAX_TEXT_LENGTH:
+        raise ValueError(f"Text je príliš dlhý (max {config.SPEECH_MAX_TEXT_LENGTH} znakov).")
+
+    if volume is None or isinstance(volume, bool):
+        raise ValueError("Hlasitosť musí byť číslo.")
+    try:
+        vol = float(volume)
+    except (TypeError, ValueError):
+        raise ValueError("Hlasitosť musí byť číslo.") from None
+    if not math.isfinite(vol):
+        raise ValueError("Hlasitosť musí byť konečné číslo.")
+    if vol < config.SPEECH_MIN_VOLUME or vol > config.SPEECH_MAX_VOLUME:
+        raise ValueError(
+            f"Hlasitosť musí byť v rozsahu {config.SPEECH_MIN_VOLUME} až {config.SPEECH_MAX_VOLUME}."
+        )
+    return cleaned, vol
+
+
+def _next_bt_backoff(current_delay, base_interval, succeeded, max_backoff=None, factor=None) -> float:
+    """Vypočíta ďalší interval pre Bluetooth reconnect s exponenciálnym backoffom."""
+    base = float(base_interval)
+    if succeeded:
+        return base
+    eff_max = config.BT_RECONNECT_MAX_BACKOFF if max_backoff is None else float(max_backoff)
+    eff_factor = config.BT_RECONNECT_BACKOFF_FACTOR if factor is None else float(factor)
+    eff_max = max(base, eff_max)
+    return min(eff_max, max(base, float(current_delay)) * eff_factor)
+
+
 def ensure_bt_connected():
     global _bt_connected
-    with _bt_lock:
+    if is_bt_connected():
+        _bt_connected = True
+        return True
+    if not _bt_lock.acquire(blocking=False):
+        return _bt_connected
+    try:
         if is_bt_connected():
             _bt_connected = True
             return True
         try:
-            subprocess.run(["bluetoothctl", "power", "on"], capture_output=True, timeout=5)
+            subprocess.run(["bluetoothctl", "power", "on"], capture_output=True, timeout=3)
             res = subprocess.run(
                 ["bluetoothctl", "connect", BT_SPEAKER_MAC],
                 capture_output=True,
                 text=True,
-                timeout=12,
+                timeout=config.BT_CONNECT_TIMEOUT,
             )
             ok = res.returncode == 0 or "Connection successful" in res.stdout or is_bt_connected()
             if ok and not _bt_connected:
@@ -85,19 +127,24 @@ def ensure_bt_connected():
             logger.debug(f"BT reconnect neuspel: {e}")
             _bt_connected = False
             return False
+    finally:
+        _bt_lock.release()
 
 
-def start_bt_autoconnect(interval=config.BT_AUTOCONNECT_INTERVAL):
+def start_bt_autoconnect(interval=config.BT_AUTOCONNECT_INTERVAL, max_backoff=None):
     global _bt_thread
     if _bt_thread is not None and _bt_thread.is_alive():
         return _bt_thread
 
+    effective_max_backoff = config.BT_RECONNECT_MAX_BACKOFF if max_backoff is None else max_backoff
     _bt_stop.clear()
 
     def _loop():
+        delay = interval
         while not _bt_stop.is_set():
-            ensure_bt_connected()
-            _bt_stop.wait(interval)
+            ok = ensure_bt_connected()
+            delay = _next_bt_backoff(delay, interval, ok, max_backoff=effective_max_backoff)
+            _bt_stop.wait(delay)
 
     _bt_thread = threading.Thread(target=_loop, daemon=True, name="bt-autoconnect")
     _bt_thread.start()
@@ -116,7 +163,7 @@ def stop_bt_autoconnect(timeout=2.0):
 
 def _prepare_bt_wav(in_path, out_path, volume):
     """Konvertuje WAV na čisté 48 kHz 16-bit Stereo s bezpečnou hlasitosťou."""
-    vol = max(0.05, min(1.0, float(volume)))
+    vol = max(0.0, min(1.0, float(volume)))
     with wave.open(in_path, "rb") as wf:
         in_rate = wf.getframerate()
         in_ch = wf.getnchannels()
@@ -162,7 +209,7 @@ def _synthesize(text, out_wav):
             voice.synthesize_wav(text, wf)
         return
     subprocess.run(
-        ["espeak-ng", "-v", "sk", "-s", "145", "-w", out_wav, text],
+        ["espeak-ng", "-v", "sk", "-s", "145", "-w", out_wav, "--", text],
         check=True,
         capture_output=True,
         timeout=15,
@@ -171,8 +218,9 @@ def _synthesize(text, out_wav):
 
 def speak(text, volume=DEFAULT_VOLUME):
     """Prečíta slovenský text prirodzeným hlasom Piper cez Bluetooth reproduktor."""
-    text = (text or "").strip()
-    if not text:
+    try:
+        cleaned, vol = validate_speak_request(text, volume=volume)
+    except ValueError:
         return False
 
     with _speak_lock:
@@ -180,16 +228,17 @@ def speak(text, volume=DEFAULT_VOLUME):
             logger.warning("Nemôžem hovoriť: Bluetooth reproduktor nie je pripojený.")
             return False
 
+        temp_dir = config.get_temp_dir()
         raw_path = None
         bt_path = None
         try:
-            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f1:
+            with tempfile.NamedTemporaryFile(suffix=".wav", dir=temp_dir, delete=False) as f1:
                 raw_path = f1.name
-            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f2:
+            with tempfile.NamedTemporaryFile(suffix=".wav", dir=temp_dir, delete=False) as f2:
                 bt_path = f2.name
 
-            _synthesize(text, raw_path)
-            _prepare_bt_wav(raw_path, bt_path, volume)
+            _synthesize(cleaned, raw_path)
+            _prepare_bt_wav(raw_path, bt_path, vol)
             res = subprocess.run(
                 ["aplay", "-D", f"bluealsa:DEV={BT_SPEAKER_MAC},PROFILE=a2dp", bt_path],
                 capture_output=True,

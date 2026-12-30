@@ -1046,9 +1046,54 @@
                 });
         }
 
+        const API_TOKEN_STORAGE_KEY = 'robot_api_token';
+
+        function getStoredApiToken() {
+            if (typeof localStorage === 'undefined') return '';
+            try {
+                return localStorage.getItem(API_TOKEN_STORAGE_KEY) || '';
+            } catch (_) {
+                return '';
+            }
+        }
+
+        function setStoredApiToken(token) {
+            if (typeof localStorage === 'undefined') return;
+            try {
+                if (token) localStorage.setItem(API_TOKEN_STORAGE_KEY, token);
+                else localStorage.removeItem(API_TOKEN_STORAGE_KEY);
+            } catch (_) {}
+        }
+
+        function buildSensitiveHeaders(baseHeaders = {}) {
+            const headers = { ...baseHeaders };
+            const token = getStoredApiToken();
+            if (token) headers['X-Robot-Token'] = token;
+            return headers;
+        }
+
+        async function fetchSensitive(url, options = {}) {
+            const baseHeaders = options.headers || {};
+            const res = await fetch(url, {
+                ...options,
+                headers: buildSensitiveHeaders(baseHeaders),
+            });
+            if (res.status === 401 && typeof prompt === 'function') {
+                const entered = prompt('Zadaj prístupový token (ROBOT_API_TOKEN):', getStoredApiToken());
+                const token = (entered || '').trim();
+                if (!token) return res;
+                setStoredApiToken(token);
+                return fetch(url, {
+                    ...options,
+                    headers: { ...baseHeaders, 'X-Robot-Token': token },
+                });
+            }
+            return res;
+        }
+
         function shutdownRobot() {
             if (!confirm('Naozaj chceš vypnúť robota?')) return;
-            fetch('/shutdown', { method: 'POST' })
+            fetchSensitive('/shutdown', { method: 'POST' })
                 .then(async res => {
                     const data = await res.json().catch(() => ({}));
                     if (!res.ok) {
@@ -1105,7 +1150,7 @@
             if (!text) return;
             setVoiceStatus('Hovorím...');
             try {
-                const res = await fetch('/speak', {
+                const res = await fetchSensitive('/speak', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ text })
@@ -1128,7 +1173,7 @@
         async function captureFace(name) {
             setVoiceStatus(`Fotím ${name}...`);
             try {
-                const res = await fetch('/faces/capture', {
+                const res = await fetchSensitive('/faces/capture', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ name })
@@ -1153,7 +1198,7 @@
             if (btn) btn.disabled = true;
             setVoiceStatus('🎤 Počúvam 5 sekúnd... hovor teraz!');
             try {
-                const res = await fetch('/voice/ask', {
+                const res = await fetchSensitive('/voice/ask', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ duration: 5 })

@@ -93,6 +93,8 @@ def test_config_defaults_for_overridable_settings(tmp_path):
     assert s["piper_model"] == c.BASE_DIR / "piper" / "sk_SK-lili-medium.onnx"
     assert s["models_dir"] == c.BASE_DIR / "models"
     assert s["faces_dir"] == c.BASE_DIR / "faces"
+    assert s["api_token"] == ""
+    assert c.ROBOT_API_TOKEN == ""
 
 
 def test_config_paths_are_relative_to_repo_not_hardcoded():
@@ -189,3 +191,44 @@ def test_voice_qa_reads_api_key_dynamically_from_env_file(tmp_path, monkeypatch)
     assert voice_qa._load_api_key() == "abc123"  # bez reštartu, ako doteraz
     monkeypatch.setenv("GEMINI_API_KEY", "from-env")
     assert voice_qa._load_api_key() == "from-env"
+
+
+def test_config_api_token_override_env_and_env_file(tmp_path):
+    c = _config()
+    env_file = tmp_path / ".env"
+    env_file.write_text("ROBOT_API_TOKEN=token-from-file\n", encoding="utf-8")
+
+    assert c.load_settings(environ={}, env_file=env_file)["api_token"] == "token-from-file"
+    assert (
+        c.load_settings(environ={"ROBOT_API_TOKEN": "token-from-env"}, env_file=env_file)["api_token"]
+        == "token-from-env"
+    )
+    assert c.load_settings(environ={"ROBOT_API_TOKEN": "   "}, env_file=env_file)["api_token"] == "token-from-file"
+
+
+def test_get_temp_dir_prefers_writable_shm_and_falls_back(tmp_path, monkeypatch):
+    import tempfile
+
+    c = _config()
+    shm = tmp_path / "shm"
+    shm.mkdir()
+    assert c.get_temp_dir(shm_dir=shm) == str(shm)
+
+    missing = tmp_path / "does-not-exist"
+    assert c.get_temp_dir(shm_dir=missing) == tempfile.gettempdir()
+
+    monkeypatch.setattr(c.os, "access", lambda *_args, **_kwargs: False)
+    assert c.get_temp_dir(shm_dir=shm) == tempfile.gettempdir()
+
+
+def test_step6_config_constants():
+    c = _config()
+    assert c.SPEECH_MAX_TEXT_LENGTH == 500
+    assert c.SPEECH_MIN_VOLUME == 0.0
+    assert c.SPEECH_MAX_VOLUME == 1.0
+    assert c.BT_CONNECT_TIMEOUT == 6
+    assert c.BT_RECONNECT_MAX_BACKOFF == 120.0
+    assert c.BT_RECONNECT_BACKOFF_FACTOR == 2.0
+    assert c.VOICE_MIN_DURATION == 2
+    assert c.VOICE_MAX_DURATION == 10
+    assert c.VOICE_DEFAULT_DURATION == 5

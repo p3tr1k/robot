@@ -1,4 +1,6 @@
 import atexit
+from functools import wraps
+import hmac
 import logging
 import random
 import signal
@@ -43,6 +45,7 @@ bp = Blueprint("robot", __name__)
 frame_lock = threading.Lock()
 hardware_lock = threading.Lock() # Zámok na prevenciu súbežného behu motorov a serv
 latest_frame = None
+latest_raw_frame = None
 
 # Kamera (inicializuje ju start_hardware)
 picam2 = None
@@ -105,10 +108,12 @@ def _init_camera():
 
 
 def _release_camera():
-    global picam2, cap, use_opencv_cam
+    global picam2, cap, use_opencv_cam, latest_raw_frame
     cam, picam2 = picam2, None
     capture, cap = cap, None
     use_opencv_cam = False
+    with frame_lock:
+        latest_raw_frame = None
     if cam:
         try:
             cam.stop()
@@ -145,7 +150,7 @@ def generate_placeholder_frame(message="Kamera offline"):
 
 
 def capture_frames():
-    global latest_frame
+    global latest_frame, latest_raw_frame
     if not HAS_CV2:
         return
     if not picam2 and not use_opencv_cam:
@@ -154,6 +159,7 @@ def capture_frames():
         if placeholder:
             with frame_lock:
                 latest_frame = placeholder
+                latest_raw_frame = None
         return
 
     while not _stop_event.is_set():
@@ -174,6 +180,7 @@ def capture_frames():
 
             _, buffer = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 70])
             with frame_lock:
+                latest_raw_frame = frame.copy()
                 latest_frame = buffer.tobytes()
             _stop_event.wait(0.03)
         except Exception as e:
@@ -217,9 +224,11 @@ def _face_loop():
     while not _stop_event.is_set():
         try:
             with frame_lock:
+                raw_frame = latest_raw_frame
                 frame_bytes = latest_frame
-            if frame_bytes and not voice_qa.is_busy():
-                face_greet.process_jpeg(frame_bytes)
+            frame_input = raw_frame if raw_frame is not None else frame_bytes
+            if frame_input is not None and not voice_qa.is_busy():
+                face_greet.process_frame(frame_input)
         except Exception as e:
             logger.error(f"Chyba pri rozoznávaní tvárí: {e}")
         _stop_event.wait(1.2)
@@ -325,6 +334,24 @@ def _handle_sigterm(signum, frame):
 
 def install_signal_handlers():
     signal.signal(signal.SIGTERM, _handle_sigterm)
+
+
+# --------------------------------------------------------------------------- #
+# Voliteľná ochrana citlivých endpointov tokenom
+# --------------------------------------------------------------------------- #
+
+def require_api_token(view_func):
+    """Vyžaduje hlavičku X-Robot-Token, ak je config.ROBOT_API_TOKEN neprázdny."""
+    @wraps(view_func)
+    def wrapped(*args, **kwargs):
+        expected = config.ROBOT_API_TOKEN or ""
+        if not expected:
+            return view_func(*args, **kwargs)
+        provided = request.headers.get("X-Robot-Token", "")
+        if not hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")):
+            return jsonify({'status': 'error', 'message': 'Neplatný alebo chýbajúci prístupový token.'}), 401
+        return view_func(*args, **kwargs)
+    return wrapped
 
 
 # --------------------------------------------------------------------------- #
@@ -441,6 +468,7 @@ def _perform_shutdown():
 
 
 @bp.route('/shutdown', methods=['POST'])
+@require_api_token
 def shutdown_robot():
     logger.info("Požiadavka na vypnutie robota z webového rozhrania.")
     threading.Timer(0.4, _perform_shutdown).start()
@@ -448,12 +476,22 @@ def shutdown_robot():
 
 
 @bp.route('/speak', methods=['POST'])
+@require_api_token
 def speak_endpoint():
-    data = request.get_json(silent=True) or {}
-    text = data.get('text', '')
-    volume = data.get('volume', speech.DEFAULT_VOLUME)
-    if not text:
-        return jsonify({'status': 'error', 'message': 'Chýba text'}), 400
+    raw_data = request.get_json(silent=True)
+    if raw_data is None:
+        data = {}
+    elif isinstance(raw_data, dict):
+        data = raw_data
+    else:
+        return jsonify({'status': 'error', 'message': 'Neplatný JSON objekt.'}), 400
+    try:
+        text, volume = speech.validate_speak_request(
+            data.get('text'),
+            volume=data.get('volume', speech.DEFAULT_VOLUME),
+        )
+    except ValueError as e:
+        return jsonify({'status': 'error', 'message': str(e)}), 400
     speech.speak_async(text, volume=volume)
     return jsonify({'status': 'success'}), 200
 
@@ -464,22 +502,41 @@ def faces_status():
 
 
 @bp.route('/faces/capture', methods=['POST'])
+@require_api_token
 def faces_capture():
-    data = request.get_json(silent=True) or {}
+    raw_data = request.get_json(silent=True)
+    data = raw_data if isinstance(raw_data, dict) else {}
     name = data.get('name', '')
     with frame_lock:
+        raw_frame = latest_raw_frame
         frame_bytes = latest_frame
-    ok, message, counts = face_greet.save_face_photo(name, frame_bytes)
+    frame_input = raw_frame if raw_frame is not None else frame_bytes
+    ok, message, counts = face_greet.save_face_photo(name, frame_input)
     return jsonify({'status': 'success' if ok else 'error', 'message': message, 'counts': counts}), (200 if ok else 400)
 
 
 @bp.route('/voice/ask', methods=['POST'])
+@require_api_token
 def voice_ask():
-    data = request.get_json(silent=True) or {}
-    duration = data.get('duration', 5)
+    raw_data = request.get_json(silent=True)
+    if raw_data is None:
+        data = {}
+    elif isinstance(raw_data, dict):
+        data = raw_data
+    else:
+        return jsonify({'status': 'error', 'message': 'Neplatný JSON objekt.'}), 400
+    try:
+        duration = voice_qa.validate_duration(data.get('duration', config.VOICE_DEFAULT_DURATION))
+    except ValueError as e:
+        return jsonify({'status': 'error', 'message': str(e)}), 400
     with frame_lock:
+        raw_frame = latest_raw_frame
         frame_bytes = latest_frame
-    ok, person, answer, message = voice_qa.listen_and_answer(duration=duration, jpeg_bytes=frame_bytes)
+    ok, person, answer, message = voice_qa.listen_and_answer(
+        duration=duration,
+        jpeg_bytes=frame_bytes,
+        frame_bgr=raw_frame,
+    )
     return jsonify({
         'status': 'success' if ok else 'error',
         'person': person,

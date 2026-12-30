@@ -1,6 +1,7 @@
 import base64
 import json
 import logging
+import math
 import os
 import subprocess
 import tempfile
@@ -11,6 +12,13 @@ import wave
 from pathlib import Path
 
 import numpy as np
+
+try:
+    import cv2
+    HAS_CV2 = True
+except ImportError:
+    cv2 = None
+    HAS_CV2 = False
 
 import face_greet
 import speech
@@ -35,15 +43,57 @@ def _load_api_key():
     return config.get_setting("GEMINI_API_KEY", "", env_file=ENV_FILE) or ""
 
 
-def record_audio_16k_wav(duration=5):
+def _redact_secret(text, secret):
+    if not secret:
+        return str(text)
+    return str(text).replace(secret, "***")
+
+
+def validate_duration(raw_duration) -> int:
+    """Overí dĺžku nahrávania v sekundách (celé číslo v rozsahu VOICE_MIN_DURATION..VOICE_MAX_DURATION)."""
+    if raw_duration is None or isinstance(raw_duration, bool):
+        raise ValueError("Dĺžka nahrávania musí byť celé číslo.")
+
+    if isinstance(raw_duration, int):
+        dur = raw_duration
+    elif isinstance(raw_duration, float):
+        if not math.isfinite(raw_duration) or not raw_duration.is_integer():
+            raise ValueError("Dĺžka nahrávania musí byť celé číslo.")
+        dur = int(raw_duration)
+    elif isinstance(raw_duration, str):
+        stripped = raw_duration.strip()
+        if not stripped:
+            raise ValueError("Dĺžka nahrávania musí byť celé číslo.")
+        try:
+            dur = int(stripped)
+        except ValueError:
+            try:
+                parsed = float(stripped)
+            except ValueError:
+                raise ValueError("Dĺžka nahrávania musí byť celé číslo.") from None
+            if not math.isfinite(parsed) or not parsed.is_integer():
+                raise ValueError("Dĺžka nahrávania musí byť celé číslo.")
+            dur = int(parsed)
+    else:
+        raise ValueError("Dĺžka nahrávania musí byť celé číslo.")
+
+    if dur < config.VOICE_MIN_DURATION or dur > config.VOICE_MAX_DURATION:
+        raise ValueError(
+            f"Dĺžka nahrávania musí byť od {config.VOICE_MIN_DURATION} do {config.VOICE_MAX_DURATION} sekúnd."
+        )
+    return dur
+
+
+def record_audio_16k_wav(duration=config.VOICE_DEFAULT_DURATION):
     """Nahrá zvuk z I2S mikrofónu SPH0645, odstráni DC posun, zosilní a prevedie na 16kHz Mono WAV."""
-    dur = max(2, min(10, int(round(duration))))
+    dur = validate_duration(duration)
+    temp_dir = config.get_temp_dir()
     raw_path = None
     out_path = None
     try:
-        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f1:
+        with tempfile.NamedTemporaryFile(suffix=".wav", dir=temp_dir, delete=False) as f1:
             raw_path = f1.name
-        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f2:
+        with tempfile.NamedTemporaryFile(suffix=".wav", dir=temp_dir, delete=False) as f2:
             out_path = f2.name
 
         res = subprocess.run(
@@ -146,11 +196,14 @@ def ask_gemini(wav_bytes, jpeg_bytes=None, person_name=None):
         },
     }
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={api_key}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key,
+        },
         method="POST",
     )
     try:
@@ -166,16 +219,18 @@ def ask_gemini(wav_bytes, jpeg_bytes=None, person_name=None):
             return None, "Odpoveď bola prázdna."
         return text, None
     except urllib.error.HTTPError as e:
-        err_body = e.read().decode("utf-8", errors="replace")[:300]
+        err_body = _redact_secret(e.read().decode("utf-8", errors="replace")[:300], api_key)
         logger.error(f"Gemini HTTP {e.code}: {err_body}")
         return None, f"Chyba Gemini API ({e.code})."
     except Exception as e:
-        logger.error(f"Chyba Gemini API: {e}")
-        return None, f"Chyba pri volaní Gemini: {e}"
+        safe_err = _redact_secret(e, api_key)
+        logger.error(f"Chyba Gemini API: {safe_err}")
+        return None, f"Chyba pri volaní Gemini: {safe_err}"
 
 
-def listen_and_answer(duration=5, jpeg_bytes=None):
+def listen_and_answer(duration=config.VOICE_DEFAULT_DURATION, jpeg_bytes=None, frame_bgr=None):
     """Nahrá otázku, rozpozná tvár, spýta sa Gemini a odpoveď prečíta cez Piper TTS."""
+    dur = validate_duration(duration)
     if not _qa_lock.acquire(blocking=False):
         return False, None, None, "Robot už práve počúva alebo odpovedá."
 
@@ -185,16 +240,23 @@ def listen_and_answer(duration=5, jpeg_bytes=None):
 
         import time as _t
         global _busy_until
-        _busy_until = _t.monotonic() + duration + 20.0
+        _busy_until = _t.monotonic() + dur + 20.0
 
-        person_name, score = face_greet.identify_name(jpeg_bytes)
+        face_input = frame_bgr if frame_bgr is not None else jpeg_bytes
+        person_name, score = face_greet.identify_name(face_input)
         if person_name:
             # Nech sa hneď nato nezopakuje automatický pozdrav
             face_greet.mark_greeted(person_name)
-        logger.info(f"Počúvam otázku ({duration}s)... Rozpoznaná tvár: {person_name} ({score:.2f})")
+        logger.info(f"Počúvam otázku ({dur}s)... Rozpoznaná tvár: {person_name} ({score:.2f})")
 
-        wav_bytes = record_audio_16k_wav(duration=duration)
-        answer, err = ask_gemini(wav_bytes, jpeg_bytes=jpeg_bytes, person_name=person_name)
+        gemini_jpeg = jpeg_bytes
+        if gemini_jpeg is None and frame_bgr is not None and HAS_CV2:
+            ok_enc, buf = cv2.imencode(".jpg", frame_bgr, [cv2.IMWRITE_JPEG_QUALITY, 70])
+            if ok_enc:
+                gemini_jpeg = buf.tobytes()
+
+        wav_bytes = record_audio_16k_wav(duration=dur)
+        answer, err = ask_gemini(wav_bytes, jpeg_bytes=gemini_jpeg, person_name=person_name)
         if err:
             _busy_until = _t.monotonic() + 2.0
             return False, person_name, None, err

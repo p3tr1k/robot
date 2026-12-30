@@ -9,10 +9,23 @@ Modul nesmie importovať žiadny iný modul projektu ani hardvérové knižnice.
 """
 
 import os
+import tempfile
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
 ENV_FILE = BASE_DIR / ".env"
+SHM_DIR = Path("/dev/shm")
+
+
+def get_temp_dir(shm_dir=None) -> str:
+    """Vráti '/dev/shm' (RAM), ak existuje a je zapisovateľný, inak systémový tempdir."""
+    candidate = Path(shm_dir) if shm_dir is not None else SHM_DIR
+    try:
+        if candidate.is_dir() and os.access(candidate, os.W_OK | os.X_OK):
+            return str(candidate)
+    except OSError:
+        pass
+    return tempfile.gettempdir()
 
 
 # --------------------------------------------------------------------------- #
@@ -100,6 +113,7 @@ def load_settings(environ=None, env_file=None):
         "models_dir": _to_path(pick("ROBOT_MODELS_DIR", BASE_DIR / "models")),
         "faces_dir": _to_path(pick("ROBOT_FACES_DIR", BASE_DIR / "faces")),
         "obstacle_stop_cm": _to_obstacle_stop_cm("OBSTACLE_STOP_CM", pick("OBSTACLE_STOP_CM", "18")),
+        "api_token": pick("ROBOT_API_TOKEN", ""),
     }
 
 
@@ -118,6 +132,7 @@ PIPER_MODEL = _SETTINGS["piper_model"]
 MODELS_DIR = _SETTINGS["models_dir"]
 FACES_DIR = _SETTINGS["faces_dir"]
 OBSTACLE_STOP_CM = _SETTINGS["obstacle_stop_cm"]
+ROBOT_API_TOKEN = _SETTINGS["api_token"]
 
 FACE_DETECTOR_MODEL = MODELS_DIR / "face_detection_yunet_2023mar.onnx"
 FACE_RECOGNIZER_MODEL = MODELS_DIR / "face_recognition_sface_2021dec.onnx"
@@ -262,8 +277,22 @@ MANUAL_JOG_WATCHDOG = 0.25      # s bez HTTP heartbeatu z UI -> automatické zas
 # --------------------------------------------------------------------------- #
 
 SPEECH_DEFAULT_VOLUME = 0.50
+SPEECH_MIN_VOLUME = 0.0
+SPEECH_MAX_VOLUME = 1.0
+SPEECH_MAX_TEXT_LENGTH = 500
 SPEECH_TARGET_RATE = 48000
 BT_AUTOCONNECT_INTERVAL = 10.0  # s
+BT_CONNECT_TIMEOUT = 6          # s
+BT_RECONNECT_MAX_BACKOFF = 120.0
+BT_RECONNECT_BACKOFF_FACTOR = 2.0
+
+# --------------------------------------------------------------------------- #
+# Hlasové otázky (Gemini)
+# --------------------------------------------------------------------------- #
+
+VOICE_MIN_DURATION = 2
+VOICE_MAX_DURATION = 10
+VOICE_DEFAULT_DURATION = 5
 
 # --------------------------------------------------------------------------- #
 # Rozpoznávanie tvárí
