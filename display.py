@@ -1,11 +1,3 @@
-# /// script
-# dependencies = [
-#   "gpiozero",
-#   "pillow",
-#   "spidev",
-# ]
-# ///
-
 from gpiozero import OutputDevice
 from PIL import Image, ImageDraw, ImageFont
 import logging

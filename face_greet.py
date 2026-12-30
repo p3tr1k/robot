@@ -1,10 +1,3 @@
-# /// script
-# dependencies = [
-#   "opencv-python",
-#   "numpy",
-# ]
-# ///
-
 import logging
 import os
 import random

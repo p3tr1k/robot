@@ -1,10 +1,3 @@
-# /// script
-# dependencies = [
-#   "piper-tts",
-#   "numpy",
-# ]
-# ///
-
 import logging
 import os
 import struct

@@ -1,9 +1,3 @@
-# /// script
-# dependencies = [
-#   "gpiozero",
-# ]
-# ///
-
 from gpiozero import OutputDevice, InputDevice
 import logging
 import threading
