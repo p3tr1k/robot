@@ -341,13 +341,13 @@ def video_feed():
 @bp.route('/command/<action>', methods=['POST'])
 def handle_command(action):
     try:
-        # Mapovanie príkazov na funkcie
-        motor_commands = {
+        # Mapovanie príkazov na funkcie (ponechané vnútri funkcie kvôli monkeypatchu v testoch)
+        drive_commands = {
             'forward': motors.forward, 'backward': motors.backward,
-            'left': motors.left, 'right': motors.right, 'stop': motors.stop
+            'left': motors.left, 'right': motors.right,
         }
-        
-        arm_commands = {
+
+        arm_step_commands = {
             'rotate_left': arm.rotate_left, 'rotate_right': arm.rotate_right,
             'arm_up': arm.arm_up, 'arm_down': arm.arm_down,
             'elbow_up': arm.elbow_up, 'elbow_down': arm.elbow_down,
@@ -355,23 +355,51 @@ def handle_command(action):
             'grip_open': arm.grip_open, 'grip_close': arm.grip_close,
             'cam_up': arm.cam_up, 'cam_down': arm.cam_down,
             'cam_left': arm.cam_left, 'cam_right': arm.cam_right,
-            'cam_center': arm.cam_center, 'park_arm': arm.park_arm
+            'cam_center': arm.cam_center,
         }
 
-        if action in motor_commands:
+        if action == 'stop':
+            arm.abort_park()
+            motors.stop()
+            return jsonify({"status": "success"}), 200
+
+        if action == 'park_arm':
+            with hardware_lock:
+                if not arm.try_begin_park():
+                    return jsonify({"status": "busy", "message": "Parkovanie ramena už prebieha."}), 409
+                try:
+                    motors.stop()
+                except Exception:
+                    arm.cancel_prelocked_park()
+                    raise
+            result = arm.park_arm(_prelocked=True)
+            if result == "aborted":
+                return jsonify({"status": "aborted", "message": "Parkovanie ramena bolo prerušené."}), 200
+            return jsonify({"status": "success"}), 200
+
+        if action in drive_commands:
             data = request.get_json(silent=True) or {}
             raw_speed = data.get('speed', request.args.get('speed'))
             with hardware_lock:
-                if action == 'stop' or raw_speed is None:
-                    motor_commands[action]()
+                if arm.is_parking():
+                    return jsonify({"status": "busy", "message": "Prebieha parkovanie ramena."}), 409
+                if not arm.is_parked():
+                    return jsonify({"status": "arm_not_parked", "message": "Rameno nie je zaparkované. Najprv ho zaparkuj."}), 409
+                arm.release_servos_if_active()
+                if raw_speed is None:
+                    drive_commands[action]()
                 else:
-                    motor_commands[action](raw_speed)
+                    drive_commands[action](raw_speed)
             return jsonify({"status": "success"}), 200
-        elif action in arm_commands:
+
+        if action in arm_step_commands:
             with hardware_lock:
-                arm_commands[action]()
+                if arm.is_parking():
+                    return jsonify({"status": "busy", "message": "Prebieha parkovanie ramena."}), 409
+                motors.stop()
+                arm_step_commands[action]()
             return jsonify({"status": "success"}), 200
-        
+
         return jsonify({"status": "error", "message": "Neznámy príkaz"}), 400
     except Exception as e:
         logger.error(f"Chyba pri príkaze {action}: {e}")
@@ -449,8 +477,8 @@ def voice_ask():
 @bp.route('/release_servos', methods=['POST'])
 def release_servos():
     try:
-        with hardware_lock:
-            arm.release_servos()
+        arm.abort_park()
+        arm.release_servos()
         return jsonify({'status': 'success'}), 200
     except Exception as e:
         logger.error(f"Chyba pri uvoľnení serv: {e}")

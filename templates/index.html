@@ -354,10 +354,11 @@
     <script>
         let activeAction = null;
         let isFetching = false;
+        let armParkPromptOpen = false;
 
         const MOTOR_ACTIONS = new Set(['forward', 'backward', 'left', 'right']);
 
-        function sendCommand(action) {
+        async function sendCommand(action) {
             const options = { method: 'POST' };
             if (MOTOR_ACTIONS.has(action)) {
                 const slider = document.getElementById('speedSlider');
@@ -365,16 +366,38 @@
                 options.headers = { 'Content-Type': 'application/json' };
                 options.body = JSON.stringify({ speed });
             }
-            return fetch(`/command/${action}`, options)
-                .catch(error => console.error('API Error:', error));
+            try {
+                const response = await fetch(`/command/${action}`, options);
+                if (response.status === 409) {
+                    const data = await response.json().catch(() => ({}));
+                    activeAction = null;
+                    document.querySelectorAll('.action-btn.active').forEach(el => el.classList.remove('active'));
+                    if (data.status === 'arm_not_parked' && !armParkPromptOpen) {
+                        armParkPromptOpen = true;
+                        try {
+                            if (confirm((data.message || 'Rameno nie je zaparkované.') + '\n\nChceš spustiť parkovanie ramena?')) {
+                                parkArm();
+                            }
+                        } finally {
+                            armParkPromptOpen = false;
+                        }
+                    }
+                }
+                return response;
+            } catch (error) {
+                console.error('API Error:', error);
+            }
         }
 
         async function actionLoop() {
             if (!activeAction || isFetching) return;
             isFetching = true;
-            await sendCommand(activeAction);
-            isFetching = false;
-            
+            try {
+                await sendCommand(activeAction);
+            } finally {
+                isFetching = false;
+            }
+
             // Loop while action is active
             if (activeAction) {
                 setTimeout(actionLoop, 20);
@@ -422,11 +445,17 @@
             const btn = document.querySelector('.park-btn');
             const originalText = btn.innerText;
             btn.innerText = "⏳";
-            
+
             fetch('/command/park_arm', { method: 'POST' })
-                .then(response => response.json())
-                .then(data => {
-                    btn.innerText = "✅";
+                .then(async response => {
+                    const data = await response.json().catch(() => ({}));
+                    if (response.ok && data.status === 'success') {
+                        btn.innerText = "✅";
+                    } else if (data.status === 'aborted' || data.status === 'busy') {
+                        btn.innerText = "⚠️";
+                    } else {
+                        btn.innerText = "❌";
+                    }
                     setTimeout(() => btn.innerText = originalText, 1500);
                 })
                 .catch(error => {

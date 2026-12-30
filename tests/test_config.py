@@ -44,7 +44,25 @@ def test_config_values_match_pre_refactor_baseline():
     assert (c.ELBOW_SAFE_MIN, c.ELBOW_SAFE_MAX) == (30, 180)
     assert (c.ROTATE_SAFE_MIN, c.ROTATE_SAFE_MAX) == (90, 155)
     assert (c.PAN_SAFE_MIN, c.PAN_SAFE_MAX) == (45, 155)
-    assert c.DEFAULT_ANGLES == {8: 100, 10: 10, 11: 170, 12: 180, 13: 90, 15: 120, 0: 100, 1: 130}
+    assert (c.SHOULDER_SAFE_MIN, c.SHOULDER_SAFE_MAX) == (10, 130)
+    assert (c.TILT_SAFE_MIN, c.TILT_SAFE_MAX) == (50, 140)
+    assert (c.WRIST_SAFE_MIN, c.WRIST_SAFE_MAX) == (0, 180)
+    assert c.SERVO_LIMITS == {
+        0: (45, 155),
+        1: (50, 140),
+        8: (90, 155),
+        10: (10, 130),
+        11: (50, 170),
+        12: (30, 180),
+        13: (0, 180),
+        15: (80, 145),
+    }
+    assert c.DEFAULT_ANGLES == {8: 120, 10: 10, 11: 170, 12: 180, 13: 90, 15: 120, 0: 100, 1: 130}
+    assert c.PARK_SHOULDER_LIFT_ANGLE == 75
+    assert c.PARK_ROTATE_ANGLE == 120
+    assert c.PARKED_SHOULDER_MAX == 20
+    assert c.PARKED_ELBOW_MIN == 175
+    assert c.PARKED_ROTATE_TOLERANCE == 3
     assert (c.STEP, c.GRIP_STEP) == (2, 5)
 
     assert c.CAMERA_SIZE == (640, 480)
