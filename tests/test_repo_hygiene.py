@@ -22,7 +22,7 @@ def _has_main_guard(tree: ast.AST) -> bool:
 
 def test_no_root_hardware_test_scripts():
     assert list(REPO_ROOT.glob("test_*.py")) == [], "Root test_*.py files risk accidental hardware actuation under pytest"
-    for legacy in ("camera.py", "off_button.py", "test_shoulder.py"):
+    for legacy in ("camera.py", "off_button.py", "test_shoulder.py", "resume.md"):
         assert not (REPO_ROOT / legacy).exists(), f"Legacy script {legacy} should be removed"
 
 
@@ -63,3 +63,20 @@ def test_systemd_unit_does_not_run_implicit_uv_sync():
     assert "ExecStart=/home/robot/robot/.venv/bin/python /home/robot/robot/app.py" in unit_text
     assert "uv run app.py" not in unit_text
     assert "EnvironmentFile=-/home/robot/robot/.env" in unit_text
+
+
+def test_documentation_files_are_consistent():
+    for doc in ("README.md", "AGENTS.md", "GEMINI.md", "TODO.md"):
+        assert (REPO_ROOT / doc).exists(), f"Missing documentation file: {doc}"
+
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    for token in (
+        "config.py",
+        "make test",
+        "make deploy",
+        "OBSTACLE_STOP_CM",
+        "ROBOT_API_TOKEN",
+        "scripts/setup_models.sh",
+    ):
+        assert token in readme, f"README.md is missing expected reference: {token}"
+    assert "uv run --with adafruit-circuitpython-servokit" not in readme

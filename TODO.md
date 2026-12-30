@@ -1,31 +1,18 @@
 # TODO – Plánované vylepšenia robota
 
-Tento súbor slúži ako zoznam budúcich úloh a hardvérových rozšírení pre človeka aj AI agenta.
+Tento súbor sleduje dokončené míľniky a budúce nápady pre človeka aj AI agenta.
 
-## 1. Predný 3D držiak: Ultrazvuk (HY-SRF05) + 3,5" SPI displej (XPT2046)
-- [ ] Navrhnúť a vytlačiť predný držiak (montáž na 2 predné otvory) tak, aby rameno pri pohybe nekolidovalo s displejom ani senzorom.
-- [ ] Namontovať **HY-SRF05** vodorovne pod displej (pin `OUT` nezapájať, na `ECHO` použiť odporový delič `1 kΩ + 2 kΩ` z 5 V na 3,3 V).
-- [ ] Pripojiť 3,5" displej káblikmi (namiesto priameho nasunutia na celú 40-pinovú lištu) a vyriešiť kolíziu `GPIO 24` s ľavým motorom (`motors.py`).
-- [ ] Rozbehať zobrazenie na displeji:
-  - minimalistické oči/tvár podľa stavu robota (počúva, premýšľa, prekážka, OK),
-  - stavové info (IP adresa, režim `MANUAL`/`AUTO`, vzdialenosť z ultrazvuku),
-  - dotykové tlačidlá (`AUTO/MANUAL`, `PARK`, `SHUTDOWN` – náhrada za odstránený `off_button`),
-  - funkcia **svietidla** (`light_on` / `light_off` – maximálny biely jas `#FFFFFF` na prisvietenie pre kameru v tme).
+## Dokončené
+- [x] Predný 3D držiak: montáž ultrazvuku **HY-SRF05** (odporový delič `1 kΩ + 2 kΩ` na `ECHO`) a 3,5" SPI displeja (`DC=24`, `RST=25`).
+- [x] Zobrazenie na 3,5" SPI displeji: animované oči/tvár, lokálna LAN IP (30 s cache), vzdialenosť z ultrazvuku a funkcia **svietidla** (`/toggle_light`).
+- [x] Ochrana predného displeja pred nárazom zápästia (`WRIST_DISPLAY_SAFE_MAX = 40°` v zóne `SHOULDER_A 30°–125°`).
+- [x] Lokálna ultrazvuková brzda pre jazdu vpred (`OBSTACLE_STOP_CM = 18`, okamžité zastavenie bez čakania na LLM, `409 obstacle_ahead`).
+- [x] Slovenská syntéza reči (**Piper TTS**) cez Bluetooth reproduktor s automatickým pripájaním a backoffom.
+- [x] Hlasové Q&A cez I2S mikrofón **SPH0645** (`arecord`) + **Gemini API** s rozpoznávaním tvárí detí (**OpenCV YuNet + SFace**).
+- [x] Refaktoring architektúry (`config.py`, `create_app()`, `start_hardware()` / `stop_hardware()`), plynulý jog loop, blokácia jazdy (`409 arm_not_parked`), prerušiteľný `park_arm()`, voliteľný `ROBOT_API_TOKEN`, unit testy s mockovaným hardvérom a bezpečný `make deploy`.
 
-## 2. Autonómny režim (`clipspy` + Vision LLM)
-- [ ] Pridať prepínanie režimov `MANUAL` / `AUTO` do `app.py` a webového rozhrania (prepnutie do `MANUAL` okamžite zastaví autonómnu slučku).
-- [ ] Pridať tvrdú lokálnu bezpečnostnú brzdu podľa ultrazvuku (okamžité `stop()` pri prekážke, bez čakania na LLM).
-- [ ] Integrovať expertný systém **`clipspy`** s bázou znalostí (štruktúrované fakty a pravidlá v `.clp` / JSON).
-- [ ] Pri neznámej situácii (žiadne pravidlo nezaberie) poslať fotku z kamery + fakty z CLIPS do Vision LLM:
-  - LLM vráti štruktúrovaný JSON zoznam akcií,
-  - robot sa pokúsi postup vykonať cez `hardware_lock`,
-  - ak je výsledok úspešný → zapíše novú znalosť do bázy znalostí,
-  - ak neúspešný → pošle feedback + novú fotku späť LLM (s limitom pokusov proti zacykleniu).
-
-## 3. Hlasové ovládanie a reč
-- [ ] Pripojiť **USB mini mikrofón** a rozbehať prevod reči na text (`Vosk` / `faster-whisper` alebo API).
-- [ ] Pripojiť **Pimoroni Speaker pHAT** cez I2S (`GPIO 18, 19, 21`) a rozbehať syntézu reči v slovenčine (`piper-tts`).
-- *(Záloha: ak by USB mikrofón nestačil, dá sa použiť I2S MEMS mikrofón **Adafruit SPH0645LM4H** na `GPIO 20`.)*
-
-## 4. Budúcnosť (voliteľné)
-- [ ] Ak doslúži starý vysávač Xiaomi / Roborock S5/S50, zvážiť recykláciu jeho **LDS LiDAR** vežičky cez UART pre 360° mapovanie v novom prostredí.
+## Budúce nápady
+- [ ] **Mechanické odľahčenie ramena a predprogramované pózy:** kratšia páka alebo protipružina pre lakeť `MG996R`, potom pridať pózy (`pose_rest`, `pose_ready`, `pose_wave`).
+- [ ] **Audio hardvér a lokálne hlasové ovládanie:** hardvérový I2S zosilňovač `MAX98357A` do krabičky + voliteľné lokálne wake-word / STT.
+- [ ] **Rozšírenie 3,5" displeja:** výrazy očí pre počúvanie/premýšľanie/rozprávanie a prípadná podpora dotykovej vrstvy `XPT2046`.
+- [ ] **Autonómny režim (`MANUAL` / `AUTO`):** prepínanie režimov vo webovom UI, integrácia `clipspy` + Vision LLM a prípadný UART LDS LiDAR.
