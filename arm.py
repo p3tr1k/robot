@@ -62,6 +62,7 @@ _park_abort = threading.Event()
 _active_channels = set()
 _grip_token = 0
 _cam_token = 0
+_release_token = 0
 
 
 def clamp_angle(channel, angle):
@@ -92,11 +93,40 @@ def move_servo(channel, angle):
 def move_shoulder(angle):
     """
     Ovláda obe ramenové servá naraz (jedno invertovane) pod jedným zámkom.
+    Pri pohybe ramena dozadu cez zónu predného displeja najprv nadvihne zápästie (WRIST).
     """
     with _kit_lock:
         if not kit:
             return
+        curr_s = current_angles.get(SHOULDER_A, default_angles[SHOULDER_A])
+        curr_w = current_angles.get(WRIST_CHANNEL, default_angles[WRIST_CHANNEL])
         safe_a = clamp_angle(SHOULDER_A, angle)
+        token = _release_token
+
+    needs_wrist_lift = (
+        safe_a < curr_s
+        and safe_a <= config.SHOULDER_WRIST_GUARD_MAX
+        and curr_s > config.SHOULDER_WRIST_GUARD_MIN
+        and curr_w > config.WRIST_DISPLAY_SAFE_MAX
+    )
+
+    if needs_wrist_lift:
+        target_w = clamp_angle(WRIST_CHANNEL, config.WRIST_DISPLAY_SAFE_MAX)
+        while True:
+            with _kit_lock:
+                if not kit or _release_token != token:
+                    return
+                w = current_angles.get(WRIST_CHANNEL, default_angles[WRIST_CHANNEL])
+                if w <= target_w:
+                    break
+                next_w = max(target_w, w - STEP)
+                _set_servo_locked(WRIST_CHANNEL, next_w)
+            if next_w > target_w and config.WRIST_GUARD_STEP_DELAY > 0:
+                time.sleep(config.WRIST_GUARD_STEP_DELAY)
+
+    with _kit_lock:
+        if not kit or _release_token != token:
+            return
         _set_servo_locked(SHOULDER_A, safe_a)
         _set_servo_locked(SHOULDER_B, 180 - safe_a)
 
@@ -126,7 +156,9 @@ def _cancel_timers():
 
 
 def release_servos():
+    global _release_token
     with _kit_lock:
+        _release_token += 1
         _cancel_timers()
         if not kit:
             _active_channels.clear()
@@ -408,10 +440,12 @@ def _move_smoothly(targets, delay=None, include_shoulder=False) -> bool:
 def park_arm(_prelocked=False) -> str:
     """
     Postupne a bezpečne zaparkuje rameno na chrbát:
-    1. Zdvihne rameno (SHOULDER -> 75°) a vyrovná zápästie (WRIST -> 90°).
-    2. Vycentruje základňu (ROTATE -> 120°).
+    0. Ak je zápästie sklopené nadol (WRIST > 60°), najprv ho zdvihne na 60° pred pohybom ramena.
+    1. Zdvihne rameno (SHOULDER -> 75°) samostatne bez pohybu zápästia.
+    2. Vycentruje základňu (ROTATE -> 120°) a dorovná zápästie (WRIST -> 60°).
     3. Zloží lakeť (ELBOW -> 180°) na rameno (skráti páku na minimum).
-    4. Dokončí položenie zloženého ramena na chrbát (SHOULDER -> 10°) a uvoľní servá.
+    4. Dokončí položenie zloženého ramena na chrbát (SHOULDER -> 10°).
+    5. Uvoľní všetky servá (ak parkovanie nebolo prerušené).
     """
     if not _prelocked and not try_begin_park():
         logger.warning("Parkovanie ramena už prebieha.")
@@ -430,7 +464,7 @@ def park_arm(_prelocked=False) -> str:
             if not _move_smoothly(
                 {
                     SHOULDER_A: default_angles[SHOULDER_A],
-                    WRIST_CHANNEL: default_angles[WRIST_CHANNEL],
+                    WRIST_CHANNEL: config.PARK_WRIST_ANGLE,
                     ROTATE_CHANNEL: config.PARK_ROTATE_ANGLE,
                     ELBOW_CHANNEL: default_angles[ELBOW_CHANNEL],
                 },
@@ -440,17 +474,28 @@ def park_arm(_prelocked=False) -> str:
                 logger.info("Parkovanie ramena bolo prerušené.")
                 return "aborted"
         else:
+            with _kit_lock:
+                curr_wrist = current_angles.get(WRIST_CHANNEL, default_angles[WRIST_CHANNEL])
+            if curr_wrist > config.PARK_WRIST_ANGLE:
+                if not _move_smoothly(
+                    {WRIST_CHANNEL: config.PARK_WRIST_ANGLE},
+                    delay=config.PARK_STEP_DELAY,
+                    include_shoulder=False,
+                ):
+                    logger.info("Parkovanie ramena bolo prerušené.")
+                    return "aborted"
+
             steps = (
                 (
-                    {
-                        SHOULDER_A: config.PARK_SHOULDER_LIFT_ANGLE,
-                        WRIST_CHANNEL: default_angles[WRIST_CHANNEL],
-                    },
+                    {SHOULDER_A: config.PARK_SHOULDER_LIFT_ANGLE},
                     config.PARK_STEP_DELAY,
                     True,
                 ),
                 (
-                    {ROTATE_CHANNEL: config.PARK_ROTATE_ANGLE},
+                    {
+                        ROTATE_CHANNEL: config.PARK_ROTATE_ANGLE,
+                        WRIST_CHANNEL: config.PARK_WRIST_ANGLE,
+                    },
                     config.PARK_STEP_DELAY,
                     False,
                 ),

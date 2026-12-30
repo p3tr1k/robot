@@ -58,8 +58,13 @@ def test_config_values_match_pre_refactor_baseline():
         15: (80, 145),
     }
     assert c.DEFAULT_ANGLES == {8: 120, 10: 10, 11: 170, 12: 180, 13: 90, 15: 120, 0: 100, 1: 130}
+    assert c.PARK_WRIST_ANGLE == 60
     assert c.PARK_SHOULDER_LIFT_ANGLE == 75
     assert c.PARK_ROTATE_ANGLE == 120
+    assert c.WRIST_DISPLAY_SAFE_MAX == 60
+    assert c.SHOULDER_WRIST_GUARD_MIN == 30
+    assert c.SHOULDER_WRIST_GUARD_MAX == 125
+    assert c.WRIST_GUARD_STEP_DELAY == 0.01
     assert c.PARKED_SHOULDER_MAX == 20
     assert c.PARKED_ELBOW_MIN == 175
     assert c.PARKED_ROTATE_TOLERANCE == 3

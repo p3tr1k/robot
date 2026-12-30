@@ -154,12 +154,17 @@ def test_park_arm_step_order_from_front_pose(mock_rpi_hardware, monkeypatch):
         result = arm.park_arm()
         assert result == "completed"
 
-        # Prvé dosiahnutie míľnikov v správnom poradí
+        # WRIST je už bezpečne zdvihnutý (40° <= 60°): pred dosiahnutím SHOULDER_A == 75 sa neznižuje
         first_shoulder_75 = next(
             i for i, (ch, val) in enumerate(fake_kit.log) if ch == config.SHOULDER_A and val == 75
         )
-        first_wrist_90 = next(
-            i for i, (ch, val) in enumerate(fake_kit.log) if ch == config.WRIST_CHANNEL and val == 90
+        wrist_before_75 = [
+            val for ch, val in fake_kit.log[:first_shoulder_75] if ch == config.WRIST_CHANNEL
+        ]
+        assert wrist_before_75 == []
+
+        first_wrist_60 = next(
+            i for i, (ch, val) in enumerate(fake_kit.log) if ch == config.WRIST_CHANNEL and val == 60
         )
         first_rotate_120 = next(
             i for i, (ch, val) in enumerate(fake_kit.log) if ch == config.ROTATE_CHANNEL and val == 120
@@ -170,7 +175,50 @@ def test_park_arm_step_order_from_front_pose(mock_rpi_hardware, monkeypatch):
         first_shoulder_10 = next(
             i for i, (ch, val) in enumerate(fake_kit.log) if ch == config.SHOULDER_A and val == 10
         )
-        assert first_shoulder_75 < first_wrist_90 < first_rotate_120 < first_elbow_180 < first_shoulder_10
+        assert first_shoulder_75 < first_wrist_60 < first_elbow_180 < first_shoulder_10
+        assert first_shoulder_75 < first_rotate_120 < first_elbow_180 < first_shoulder_10
+        assert all(s.angle is None for s in fake_kit.servo)
+        assert arm.is_parked() is True
+    finally:
+        arm.cleanup()
+        motors.cleanup()
+
+
+def test_park_arm_lifts_wrist_before_shoulder_when_tilted_down(mock_rpi_hardware, monkeypatch):
+    config, arm, motors, _app, fake_kit, _pins = _setup_arm_and_motors(mock_rpi_hardware, monkeypatch)
+    monkeypatch.setattr(config, "PARK_STEP_DELAY", 0.0)
+    monkeypatch.setattr(config, "PARK_FINAL_DELAY", 0.0)
+    try:
+        arm.current_angles[config.SHOULDER_A] = 120
+        arm.current_angles[config.SHOULDER_B] = 60
+        arm.current_angles[config.WRIST_CHANNEL] = 120
+        arm.current_angles[config.ROTATE_CHANNEL] = 95
+        arm.current_angles[config.ELBOW_CHANNEL] = 60
+        fake_kit.log.clear()
+
+        result = arm.park_arm()
+        assert result == "completed"
+
+        first_shoulder_write = next(
+            i for i, (ch, _val) in enumerate(fake_kit.log) if ch == config.SHOULDER_A
+        )
+        first_wrist_60 = next(
+            i for i, (ch, val) in enumerate(fake_kit.log) if ch == config.WRIST_CHANNEL and val == 60
+        )
+        first_shoulder_75 = next(
+            i for i, (ch, val) in enumerate(fake_kit.log) if ch == config.SHOULDER_A and val == 75
+        )
+        first_rotate_120 = next(
+            i for i, (ch, val) in enumerate(fake_kit.log) if ch == config.ROTATE_CHANNEL and val == 120
+        )
+        first_elbow_180 = next(
+            i for i, (ch, val) in enumerate(fake_kit.log) if ch == config.ELBOW_CHANNEL and val == 180
+        )
+        first_shoulder_10 = next(
+            i for i, (ch, val) in enumerate(fake_kit.log) if ch == config.SHOULDER_A and val == 10
+        )
+        assert first_wrist_60 < first_shoulder_write
+        assert first_shoulder_75 < first_rotate_120 < first_elbow_180 < first_shoulder_10
         assert all(s.angle is None for s in fake_kit.servo)
         assert arm.is_parked() is True
     finally:
@@ -213,6 +261,7 @@ def _start_background_park(config, arm, app, monkeypatch):
     monkeypatch.setattr(config, "PARK_FINAL_DELAY", 0.05)
     arm.current_angles[config.SHOULDER_A] = 120
     arm.current_angles[config.SHOULDER_B] = 60
+    arm.current_angles[config.WRIST_CHANNEL] = config.PARK_WRIST_ANGLE
     arm.current_angles[config.ELBOW_CHANNEL] = 60
     arm.current_angles[config.ROTATE_CHANNEL] = 95
 
@@ -486,6 +535,126 @@ def test_motors_soft_start_is_interruptible_by_stop(mock_rpi_hardware):
         assert all(p.value == 0.0 for p in pins)
         assert motors._watchdog_timer is None
     finally:
+        motors.cleanup()
+
+
+# ------------------------------------------------------------------ ochrana displeja pred WRIST
+
+
+@pytest.mark.parametrize("start_shoulder,expected_shoulder", [(126, 124), (110, 108)])
+def test_arm_up_lifts_wrist_before_shoulder_in_display_zone(
+    mock_rpi_hardware, monkeypatch, start_shoulder, expected_shoulder
+):
+    config, arm, motors, _app, fake_kit, _pins = _setup_arm_and_motors(mock_rpi_hardware, monkeypatch)
+    monkeypatch.setattr(config, "WRIST_GUARD_STEP_DELAY", 0.0)
+    try:
+        arm.current_angles[config.SHOULDER_A] = start_shoulder
+        arm.current_angles[config.SHOULDER_B] = 180 - start_shoulder
+        arm.current_angles[config.ELBOW_CHANNEL] = 100
+        arm.current_angles[config.WRIST_CHANNEL] = 120
+        fake_kit.log.clear()
+
+        arm.arm_up()
+
+        wrist_indices = [i for i, (ch, _val) in enumerate(fake_kit.log) if ch == config.WRIST_CHANNEL]
+        wrist_values = [val for ch, val in fake_kit.log if ch == config.WRIST_CHANNEL]
+        first_shoulder_idx = next(
+            i for i, (ch, _val) in enumerate(fake_kit.log) if ch == config.SHOULDER_A
+        )
+        first_elbow_idx = next(
+            i for i, (ch, _val) in enumerate(fake_kit.log) if ch == config.ELBOW_CHANNEL
+        )
+
+        assert wrist_values == list(range(118, 59, -config.STEP))
+        assert max(wrist_indices) < first_shoulder_idx < first_elbow_idx
+        assert arm.current_angles[config.WRIST_CHANNEL] == config.WRIST_DISPLAY_SAFE_MAX
+        assert arm.current_angles[config.SHOULDER_A] == expected_shoulder
+        assert arm.current_angles[config.SHOULDER_B] == 180 - expected_shoulder
+        assert arm.current_angles[config.ELBOW_CHANNEL] == 102
+    finally:
+        arm.cleanup()
+        motors.cleanup()
+
+
+@pytest.mark.parametrize("start_shoulder", [130, 28])
+def test_arm_up_outside_display_zone_leaves_wrist_unchanged(
+    mock_rpi_hardware, monkeypatch, start_shoulder
+):
+    config, arm, motors, _app, fake_kit, _pins = _setup_arm_and_motors(mock_rpi_hardware, monkeypatch)
+    try:
+        arm.current_angles[config.SHOULDER_A] = start_shoulder
+        arm.current_angles[config.SHOULDER_B] = 180 - start_shoulder
+        arm.current_angles[config.WRIST_CHANNEL] = 120
+        fake_kit.log.clear()
+
+        arm.arm_up()
+
+        assert not any(ch == config.WRIST_CHANNEL for ch, _val in fake_kit.log)
+        assert arm.current_angles[config.WRIST_CHANNEL] == 120
+        assert arm.current_angles[config.SHOULDER_A] == start_shoulder - config.STEP
+    finally:
+        arm.cleanup()
+        motors.cleanup()
+
+
+def test_arm_down_and_safe_wrist_do_not_adjust_wrist(mock_rpi_hardware, monkeypatch):
+    config, arm, motors, _app, fake_kit, _pins = _setup_arm_and_motors(mock_rpi_hardware, monkeypatch)
+    try:
+        # Pohyb dopredu (arm_down) so sklopeným WRIST -> bez zmeny
+        arm.current_angles[config.SHOULDER_A] = 110
+        arm.current_angles[config.SHOULDER_B] = 70
+        arm.current_angles[config.WRIST_CHANNEL] = 100
+        fake_kit.log.clear()
+
+        arm.arm_down()
+
+        assert not any(ch == config.WRIST_CHANNEL for ch, _val in fake_kit.log)
+        assert arm.current_angles[config.WRIST_CHANNEL] == 100
+        assert arm.current_angles[config.SHOULDER_A] == 112
+
+        # WRIST už bezpečne hore (45° <= 60°) -> arm_up ho neznižuje
+        arm.current_angles[config.SHOULDER_A] = 110
+        arm.current_angles[config.SHOULDER_B] = 70
+        arm.current_angles[config.WRIST_CHANNEL] = 45
+        fake_kit.log.clear()
+
+        arm.arm_up()
+
+        assert not any(ch == config.WRIST_CHANNEL for ch, _val in fake_kit.log)
+        assert arm.current_angles[config.WRIST_CHANNEL] == 45
+        assert arm.current_angles[config.SHOULDER_A] == 108
+    finally:
+        arm.cleanup()
+        motors.cleanup()
+
+
+def test_move_shoulder_aborts_on_release_token_change(mock_rpi_hardware, monkeypatch):
+    config, arm, motors, _app, fake_kit, _pins = _setup_arm_and_motors(mock_rpi_hardware, monkeypatch)
+    released = {"done": False}
+
+    def release_mid_lift(_seconds):
+        if not released["done"]:
+            released["done"] = True
+            arm.release_servos()
+
+    monkeypatch.setattr(config, "WRIST_GUARD_STEP_DELAY", 0.01)
+    monkeypatch.setattr(arm.time, "sleep", release_mid_lift)
+    try:
+        arm.current_angles[config.SHOULDER_A] = 110
+        arm.current_angles[config.SHOULDER_B] = 70
+        arm.current_angles[config.WRIST_CHANNEL] = 120
+        fake_kit.log.clear()
+
+        arm.move_shoulder(108)
+
+        assert released["done"] is True
+        assert not any(
+            ch in (config.SHOULDER_A, config.SHOULDER_B) and val is not None
+            for ch, val in fake_kit.log
+        )
+        assert all(s.angle is None for s in fake_kit.servo)
+    finally:
+        arm.cleanup()
         motors.cleanup()
 
 

@@ -210,10 +210,19 @@ DEFAULT_ANGLES = {
     TILT_CHANNEL: 130,
 }
 
+# Parkovanie a ochrana predného 3.5" displeja pred nárazom zápästia (WRIST)
+# Pozn.: pre WRIST_CHANNEL menší uhol = viac dohora (wrist_up uberá uhol).
+PARK_WRIST_ANGLE = 60
 PARK_SHOULDER_LIFT_ANGLE = 75
 PARK_ROTATE_ANGLE = 120
 PARK_STEP_DELAY = 0.02
 PARK_FINAL_DELAY = 0.025
+
+WRIST_DISPLAY_SAFE_MAX = 60       # max. uhol WRIST (najviac nadol) pri prechode nad displejom
+SHOULDER_WRIST_GUARD_MIN = 30     # zadná hranica zóny displeja pre SHOULDER_A
+SHOULDER_WRIST_GUARD_MAX = 125    # predná hranica zóny displeja pre SHOULDER_A
+WRIST_GUARD_STEP_DELAY = 0.01     # pauza medzi krokmi automatického zdvihu WRIST
+
 PARKED_SHOULDER_MAX = 20
 PARKED_ELBOW_MIN = 175
 PARKED_ROTATE_TOLERANCE = 3
