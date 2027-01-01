@@ -418,3 +418,31 @@ def test_display_show_face_vs_cleanup_race_writes_nothing_after_close(mock_rpi_h
     assert writes_after_close == []
     assert display._initialized is False
     assert display._spi is None
+
+
+def test_display_show_face_uses_high_contrast_pure_black_background(mock_rpi_hardware, monkeypatch):
+    display = importlib.import_module("display")
+    dc = FakePin(24)
+    spi = MagicMock(name="spi")
+    display._dc = dc
+    display._spi = spi
+    display._initialized = True
+    display._light_on = False
+    monkeypatch.setattr(display, "_get_ip", lambda: "192.168.1.10")
+
+    try:
+        # Normálny režim: čisté čierne pozadie (0, 0, 0) + plná sýta cyan (0, 255, 255)
+        display.show_face(distance_cm=50.0)
+        normal_raw = spi.writebytes2.call_args.args[0]
+        assert normal_raw[:3] == bytes((0, 0, 0))
+        assert bytes((0, 255, 255)) in normal_raw
+        assert bytes((255, 255, 255)) in normal_raw
+
+        # Alert režim (< 20 cm): čisté čierne pozadie + sýta červená (255, 30, 30) a žltá (255, 255, 0)
+        display.show_face(distance_cm=10.0)
+        alert_raw = spi.writebytes2.call_args.args[0]
+        assert alert_raw[:3] == bytes((0, 0, 0))
+        assert bytes((255, 30, 30)) in alert_raw
+        assert bytes((255, 255, 0)) in alert_raw
+    finally:
+        display.cleanup()
